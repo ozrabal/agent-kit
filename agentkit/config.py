@@ -47,6 +47,8 @@ DEFAULTS = {
     "loop": {
         # before implement: "off" | "check" (script check, skip failing tickets) | "auto" (+ one lean LLM proposal)
         "refine": "check",
+        # tickets a run may take: "E18-01..E18-04", "E18-*", "E18-01,#42" (null = all ready); `--keys` overrides it
+        "scope": None,
         # tickets at the same time (each its own worktree and process), never more than merge.max_open_prs open PRs
         "parallel": 1,
         # implement may stop and ask (issue comment, label needs_human); answered on the issue, the session resumes
