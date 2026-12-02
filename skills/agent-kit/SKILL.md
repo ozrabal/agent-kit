@@ -47,6 +47,8 @@ curl | sh, gh pr merge). A block is not an error to work around: do what the mes
 - `agent-kit doctor`: checks tools, auth, config, labels, base branch, gates and knowledge base, with a
   fix hint for each failure. Run it first when a run fails for setup reasons.
 - `agent-kit status`: ready, blocked and not-ready (refine) tickets, running PRs, their cost and lock holder.
+  `--keys` (also on `run`, `next`; or `loop.scope`) limits a run to some tickets: keys, `#n`, ranges
+  `E18-01..E18-04`, globs `E18-*`; the run stops when the scope is done and lists what it left undone and why.
 - `agent-kit report [--json] [--since <ts>]`: cost, tokens, fix and review rounds, escalated rounds, red/green
   result, review decisions (skipped / light / full) and hook blocks per ticket run. With `--since`, the
   counts come only from calls and state entries at or after it, not the run's whole history.
@@ -58,7 +60,7 @@ curl | sh, gh pr merge). A block is not an error to work around: do what the mes
   JSON block first if needed): criteria into the body, or split issues created with "Blocked by" and the
   parent closed. Nothing gets the ready label back automatically. Before each ticket the loop runs the same
   check (`loop.refine`: `check` skips not-ready tickets, `auto` also proposes, `off`).
-- `agent-kit run [--ticket N] [--wait] [--max N] [--dry-run]`: dependency aware; pauses for the human to
+- `agent-kit run [--ticket N | --keys E18-01..E18-04] [--wait] [--max N] [--dry-run]`: dependency aware; pauses for the human to
   merge each PR (with `merge.policy: "auto"`, `--wait` polls merge a green PR itself). With `loop.questions.enabled`,
   the implementer may stop and ask: questions go to the issue (label `needs-human`), and a reply there
   resumes the session on the next `run`. With `loop.parallel` > 1, independent ready tickets run at the same time, each in its own

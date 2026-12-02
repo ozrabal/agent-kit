@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import followup, gates, hooks, kb, llm, parallel, questions, refine, report, tdd
+from . import followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
 from .config import FIXING_REVIEW, IMPLEMENTING, READ_ONLY_BASH, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
@@ -167,8 +167,10 @@ def fix_model(cfg, rnd, last):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None):
+    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None):
         self.cfg = cfg
+        self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
+        self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
@@ -201,13 +203,53 @@ class Loop:
             sh(["git", "worktree", "remove", "--force", ws], cwd=self.root, check=False)
         sh(["git", "branch", "-D", r["branch"]], cwd=self.root, check=False)
 
+    def candidates(self):
+        """The tracker's ready candidates inside the scope (all of them without one)."""
+        cands = self.tr.candidates()
+        return [c for c in cands if scope.matches(self.scope, c["key"], c["number"])] if self.scope else cands
+
+    def in_scope(self, r):
+        """True when the run's ticket is in the scope (or there is no scope)."""
+        return not self.scope or scope.matches(self.scope, r["key"] or f"#{r['number']}", r["number"])
+
+    def scope_runs(self):
+        """In-scope runs the loop can still move on: a PR it polls, or questions whose answer resumes them.
+        A needs_human run is not one: only you move it on, so a scoped run stops and reports it."""
+        return [r for r in all_runs(self.cfg) if r["status"] in (*FOLLOWING, "questions") and self.in_scope(r)]
+
+    def scope_left(self):
+        """In-scope tickets that are not done, as '#<n> <title>: <why>' lines (logged when a scoped run stops)."""
+        names, runs = self.cfg["tracker"]["labels"], {r["number"]: r["status"] for r in all_runs(self.cfg)}
+        lines = []
+        for n, i in sorted(self.tr.issues().items()):
+            key = self.tr.key(i)
+            if not scope.matches(self.scope, key, n):
+                continue
+            unmet = [b for b in self.tr.blockers(i) if not self.tr.is_done(self.tr.get(b))]
+            reasons = refine.check(i.get("body"), self.cfg["refine"])["reasons"] if self.cfg["loop"]["refine"] != "off" else []
+            why = undone_reason(i["labels"], names, self.tr.is_done(i), unmet, runs.get(n), reasons)
+            if why:
+                lines.append(f"#{n} {i['title']}: {why}")
+        return lines
+
+    def _stopped(self, msg):
+        """Log why the loop stops; with a scope, the in-scope tickets left undone, else the status."""
+        log(msg)
+        left = self.scope_left() if self.scope else self.status_lines()
+        if self.scope and left:
+            log(f"scope {self.scope_spec}: not done:")
+        for l in left:
+            log("  " + l)
+
     def waiting(self):
         return [r for r in all_runs(self.cfg) if r["status"] in ("pr_open", "needs_human")]
 
     def status_lines(self):
         """`agent-kit status`: ready, blocked and not-ready (refine) tickets, then runs. No LLM, no GitHub writes."""
         lines, shown, mode = [], set(), self.cfg["loop"]["refine"]
-        for c in self.tr.candidates():
+        if self.scope:
+            lines.append(f"SCOPE   {self.scope_spec}")
+        for c in self.candidates():
             chk = refine.check(c.get("body"), self.cfg["refine"]) if mode != "off" else {"ok": True}
             if c["unmet"]:
                 lines.append(f"BLOCKED #{c['number']} {c['title']} waits on {', '.join('#%d' % u for u in c['unmet'])}")
@@ -216,7 +258,7 @@ class Loop:
                 lines.append(f"REFINE  #{c['number']} {c['title']}: not ready: {'; '.join(chk['reasons'])}")
             else:
                 lines.append(f"READY   #{c['number']} {c['title']}")
-        for r in all_runs(self.cfg):
+        for r in filter(self.in_scope, all_runs(self.cfg)):
             if not r["status"]:  # refine records only (the ticket never ran)
                 note = report.refine_note(r.s)
                 if note and r["number"] not in shown:
@@ -251,7 +293,7 @@ class Loop:
             i = self.tr.get(number)
             c = {**i, "key": self.tr.key(i), "blocked_by": self.tr.blockers(i)}
             return c if Run(self.cfg, number)["status"] or self.refine(c, mode, record=not dry) else None
-        for c in self.tr.candidates():
+        for c in self.candidates():
             if not c["unmet"] and self.refine(c, mode, record=not dry):
                 return c
         return None
@@ -994,12 +1036,17 @@ class Loop:
     # --- the loop ----------------------------------------------------------
     def run(self, ticket=None, wait=False, max_tickets=None, dry=False):
         done = 0
+        if self.scope and not ticket:
+            log(f"scope: {self.scope_spec}")
         while True:
             if not os.environ.get(parallel.CHILD_ENV):  # a parallel child: the parent reconciled
                 self.reconcile()
                 if not dry and not ticket:
                     self.answered()
             self.tr.issues(refresh=True)
+            if self._scoped(ticket, dry) and not self.scope_runs() and not self.candidates():
+                self._stopped(f"scope {self.scope_spec}: nothing left to do or to merge.")
+                return 0
             pending = self.waiting()
             if not ticket and len(pending) >= self.cfg["merge"]["max_open_prs"] and not dry:
                 names = ", ".join(f"{r['key']} {r['pr']}" for r in pending)
@@ -1020,23 +1067,47 @@ class Loop:
             n = n if max_tickets is None else min(n, max_tickets - done)
             if not ticket and not dry and n > 1:
                 code, count = self._batch(n)
+                if not count and self._scope_wait(wait, ticket, dry):
+                    continue
                 if not count:
-                    log("nothing unblocked to do.")
+                    self._stopped("nothing unblocked to do.")
                     return 0
                 done += count
                 if code:
                     return code
                 continue
             issue = self.pick(ticket, dry=dry)
+            if not issue and self._scope_wait(wait, ticket, dry):
+                continue
             if not issue:
-                log("nothing unblocked to do.")
-                for l in self.status_lines():
-                    log("  " + l)
+                self._stopped("nothing unblocked to do.")
                 return 0
+            if self._scoped(ticket, dry):
+                self._record_scope(issue["number"])
             ok = self.do_ticket(issue, dry=dry)
             done += 1
             if dry or ticket or not ok:
                 return 0 if ok else 2
+
+    def _scoped(self, ticket, dry):
+        """A scope applies: set, and not a --ticket or --dry-run call."""
+        return bool(self.scope) and not ticket and not dry
+
+    def _scope_wait(self, wait, ticket, dry):
+        """--wait with a scope and nothing to start now: one poll while an in-scope PR or question is open
+        (E18-02 waits for E18-01's merge). False when there is nothing in scope to wait for."""
+        open_ = self.scope_runs() if wait and self._scoped(ticket, dry) else []
+        if not open_:
+            return False
+        log(f"scope: nothing to start now; waiting for {', '.join(r['key'] for r in open_)} "
+            f"(polling every {self.cfg['merge']['poll_seconds']}s)")
+        if not self.follow_up():
+            time.sleep(self.cfg["merge"]["poll_seconds"])
+        return True
+
+    def _record_scope(self, number):
+        """state.json `scope`: the run was started by a scoped `run` (shown by `agent-kit log`)."""
+        Run(self.cfg, number).set(scope=self.scope_spec)
 
     def answered(self):
         """Runs waiting on questions whose answer is now on the issue: continue each one (to its PR) while a PR
@@ -1054,7 +1125,7 @@ class Loop:
         This process prepares what the children would race on: the kb index (they only read it) and the
         worktrees (git config writes). Returns (exit code, tickets started)."""
         c = self.cfg
-        cands = self.tr.candidates()
+        cands = self.candidates()
         locked = {x["number"]: h for x in cands for h in [parallel.holder(Run(c, x["number"]).dir / "lock")] if h}
         sel = parallel.select(cands, n, locked, ready=self.refine)
         left = "; ".join(f"#{x['number']} {x['why']}" for x in sel["left"])
@@ -1062,6 +1133,8 @@ class Loop:
             log("parallel: nothing to start" + (f" ({left})" if left else ""))
             return 0, 0
         log(f"parallel: {', '.join('#%d' % x for x in sel['picked'])} in {n} slot(s)" + (f"; left out: {left}" if left else ""))
+        for num in sel["picked"] if self.scope else ():
+            self._record_scope(num)
         issues, ts = {x["number"]: x for x in cands}, int(time.time())
         row = {"ts": ts, "batch": sel["picked"], "slots": n, "left": sel["left"]}
         if len(sel["picked"]) == 1:  # nothing to run beside it: this process does it
@@ -1092,6 +1165,30 @@ class Loop:
             run.set(parallel={**run["parallel"], **r})
             log(f"parallel: #{num} exited {r['exit']} after {r['secs']}s (status {run['status']})")
         return max(parallel.worst(res), 2 if failed else 0), len(sel["picked"])
+
+
+def undone_reason(labels, names, done, unmet, run_status, refine_reasons):
+    """Why an in-scope ticket was not done when a scoped run stops; None when it is done. names = tracker.labels."""
+    if done:
+        return None
+    if run_status in FOLLOWING:
+        return "PR open, not merged yet"
+    if run_status == "needs_human":
+        return "needs a human"
+    if run_status == "questions":
+        return "waiting for your answers"
+    if run_status and run_status != "done":
+        return f"run status {run_status}"
+    for k in ("needs_human", "refine", "wip"):
+        if names[k] in labels:
+            return f"labelled {names[k]}"
+    if names["ready"] not in labels:
+        return f"not labelled {names['ready']}"
+    if unmet:
+        return "blocked by " + ", ".join(f"#{u}" for u in unmet)
+    if refine_reasons:
+        return "not ready: " + "; ".join(refine_reasons)
+    return "ready"
 
 
 def _stamped(entry):

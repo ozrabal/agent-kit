@@ -296,6 +296,14 @@ class LoopModes(unittest.TestCase):
         self.assertFalse(self.check(merge={"method": "fast-forward"})["merge"]["ok"])
         self.assertTrue(self.check(merge={"policy": "auto", "require_checks": False})["merge"]["warn"])
 
+    def test_scope(self):
+        self.assertTrue(self.check()["scope"]["ok"])
+        self.assertTrue(self.check(loop={"scope": "E18-01..E18-04"})["scope"]["ok"])
+        r = self.check(loop={"scope": "E18-04..E18-01"})["scope"]
+        self.assertFalse(r["ok"])
+        self.assertIn("loop.scope: bad range", r["hint"])
+        self.assertFalse(self.check(loop={"scope": 5})["scope"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

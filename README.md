@@ -28,7 +28,7 @@ python3 -m unittest discover -s tests
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
 agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB
-agent-kit status               # ready / blocked tickets
+agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
 agent-kit report [--json]      # cost, tokens, fix and review rounds per ticket run
 agent-kit log 12               # what Claude did on ticket #12: tool calls, errors, denials, hook calls
@@ -38,6 +38,7 @@ agent-kit run --dry-run        # show the prompt for the next ticket, change not
 agent-kit run                  # do the next unblocked ticket, open a PR, pause for merge
 agent-kit run --wait           # keep going: poll open PRs (comments, CI, merges), then the next ticket
                                # with merge.policy "auto" the polls also merge a green PR
+agent-kit run --wait --keys E18-01..E18-04  # only these tickets; stops when they are done
 agent-kit address 12           # handle new review comments and failed CI on #12's open PR now
 agent-kit retro [--no-llm]     # repeated gate errors, findings, denials across runs -> proposed rules, gotchas
 ```
@@ -70,6 +71,29 @@ are local.
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
 "Needs a human" section and stops. `agent-kit run --ticket N` resumes it.
+
+## Scope: only some tickets (`--keys`, `loop.scope`)
+
+`run`, `status` and `next` take `--keys`: a comma separated list of ticket keys (`tracker.key_pattern`;
+case and leading zeros ignored), issue numbers (`#42`), ranges (`E18-01..E18-04`: same prefix, number
+inclusive; `E18-02a` falls inside its number) and globs (`E18-*`). `loop.scope` (default `null`) takes the
+same text for a scope that lasts across runs; `--keys` overrides it. `--keys` with `--ticket` is an error;
+`--ticket N` runs N even when `loop.scope` leaves it out (you named it). A malformed or empty scope stops the
+command with the reason (`doctor` checks `loop.scope` too). Filtering is script only (no LLM).
+
+- Only ready, open tickets in the scope are picked (also for `loop.parallel` batches). Blockers and refine
+  work as before; a blocker outside the scope is honoured (the ticket waits) but never picked.
+- `merge.max_open_prs` still counts every open PR, and while the loop waits for a slot it polls all of them
+  (as without a scope). Once the scope has no ready ticket and no run the loop can still move on (an open
+  PR, or questions whose answer resumes the run), `run` stops (`scope ...: nothing left to do or to merge.`),
+  even if other PRs stay open. A `needs-human` run does not keep it going: only you move it on.
+- `run --wait` (also with `loop.parallel` > 1) keeps polling while an in-scope PR is open and nothing in the
+  scope can start yet (E18-02 waits for E18-01's merge), then goes on.
+- When a scoped run stops it logs each in-scope ticket left undone and why: PR open, needs a human,
+  waiting for your answers, `labelled needs-refinement`, `not labelled ready-for-agent`, `blocked by #n`,
+  `not ready: ...`. `status` starts with a `SCOPE` line and lists only in-scope tickets and runs; `run`
+  (also `--dry-run`) and `next` log `scope: ...`. A ticket started by a scoped run records it in
+  `state.json` (`scope`), shown by `agent-kit log <n>` (`## scope`).
 
 ## Refine and parallel tickets
 
@@ -262,6 +286,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
   `questions` field. A question costs one resumed call with the answers (cached session context), instead of
   review and fix rounds spent on a wrong guess.
 - `loop.parallel` adds no LLM calls; it runs the same calls for several tickets at the same time.
+- `--keys` / `loop.scope` adds no LLM calls; it only filters which tickets run.
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
   fixed instructions in the system prompt (`prompts/retro-system.md`), the script's aggregate (capped at
   `retro.max_chars`) and the known rules/gotchas (capped) in the user message; never full logs.
@@ -272,7 +297,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `tracker.labels`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `kb.exclude`, `file_gates`,
+`models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
 
 Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):

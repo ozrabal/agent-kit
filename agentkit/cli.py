@@ -6,7 +6,9 @@ import time
 from pathlib import Path
 
 from . import config, gates, kb, llm
-from .util import die, main_root, repo_root
+from .util import die, log, main_root, repo_root
+
+KEYS_HELP = "only these tickets: keys, ranges, globs or #<n>, comma separated, e.g. E18-01..E18-04 (overrides loop.scope)"
 
 
 def main(argv=None):
@@ -22,6 +24,7 @@ def main(argv=None):
     p.add_argument("--wait", action="store_true", help="poll for PR merges instead of stopping (no LLM cost)")
     p.add_argument("--max", type=int, help="stop after N tickets")
     p.add_argument("--dry-run", action="store_true", help="print the implement prompt for the next ticket; change nothing")
+    p.add_argument("--keys", help=KEYS_HELP)
 
     p = sub.add_parser("address", help="handle new PR review comments and failed CI for a ticket's open PR now")
     p.add_argument("ticket", type=int)
@@ -30,8 +33,10 @@ def main(argv=None):
     p.add_argument("ticket", type=int)
     p.add_argument("--apply", action="store_true", help="apply the posted proposal: criteria into the body, or create the split issues")
 
-    sub.add_parser("status", help="ready/blocked tickets and runs with cost")
-    sub.add_parser("next", help="print the next unblocked ticket as JSON")
+    p = sub.add_parser("status", help="ready/blocked tickets and runs with cost")
+    p.add_argument("--keys", help=KEYS_HELP)
+    p = sub.add_parser("next", help="print the next unblocked ticket as JSON")
+    p.add_argument("--keys", help=KEYS_HELP)
     sub.add_parser("reconcile", help="mark merged PRs done and clean up worktrees")
 
     p = sub.add_parser("log", help="show what Claude did in a ticket run (tool calls, errors, results)")
@@ -176,11 +181,19 @@ def main(argv=None):
     if not cfg["_configured"]:
         die("no .agent/config.json in this repo: run `agent-kit init` first")
     from .loop import Loop
-    lp = Loop(cfg)
+    keys = getattr(a, "keys", None)
+    if keys is not None and getattr(a, "ticket", None):
+        die("--keys and --ticket cannot be combined: --ticket already names the one ticket to run")
+    try:
+        lp = Loop(cfg, keys=keys)
+    except ValueError as e:
+        die(f"{'--keys' if keys is not None else 'loop.scope'}: {e}")
     if a.cmd == "status":
         lp.reconcile()
         print("\n".join(lp.status_lines()) or "no tickets")
     elif a.cmd == "next":
+        if lp.scope:
+            log(f"scope: {lp.scope_spec}")
         i = lp.pick(dry=True)
         print(json.dumps({k: i[k] for k in ("number", "key", "title", "blocked_by")} if i else None))
     elif a.cmd == "reconcile":

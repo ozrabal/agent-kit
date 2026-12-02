@@ -146,8 +146,8 @@ def retro_line(runs_dir):
 
 
 def run_lines(state):
-    """`agent-kit log` lines for a run's red/green checks and escalated fix rounds."""
-    lines = []
+    """`agent-kit log` lines for a run's scope, red/green checks, escalated fix rounds, follow-up, refine, parallel."""
+    lines = ["## scope", state["scope"]] if state.get("scope") else []
     if state.get("tdd_checks"):
         lines.append("## tdd")
         lines += [f"{i}. {t['status'].upper()}{' gate ' + t['gate'] if t.get('gate') else ''}, {t['secs']}s: "

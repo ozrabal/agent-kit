@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import hooks, kb, retro, tdd
+from . import hooks, kb, retro, scope, tdd
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -158,6 +158,13 @@ def check_loop_modes(ctx):
     rounds_ok = isinstance(q.get("max_rounds"), int) and not isinstance(q.get("max_rounds"), bool) and q["max_rounds"] >= 1
     res.append(result("questions", isinstance(q.get("enabled"), bool) and rounds_ok,
                       f"loop.questions needs enabled true/false and max_rounds >= 1 (got {q!r})"))
+    sc = lp.get("scope")
+    try:
+        if sc is not None:
+            scope.parse(sc)
+        res.append(result("scope", True))
+    except ValueError as e:
+        res.append(result("scope", False, f"loop.scope: {e}"))
     mg = ctx.cfg["merge"]
     if mg["policy"] not in ("pause", "auto") or mg["method"] not in ("merge", "squash", "rebase"):
         res.append(result("merge", False, f"merge.policy must be pause or auto (got {mg['policy']!r}), "
