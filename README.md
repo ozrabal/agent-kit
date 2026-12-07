@@ -296,7 +296,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 ## Config (`.agent/config.json`)
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
-`gates`, `autofix`, `workspace.setup`, `workspace.env`, `tracker.labels`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
+`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
 
@@ -320,6 +320,28 @@ may open arbitrary commands):
   `doctor` warns about them (`allow_bash`); `run` and `address` refuse to start unless
   `implement.allow_unsafe_bash` is `true` (default `false`). `run --dry-run` prints the final list and
   the findings.
+
+Secrets (the implement session reads untrusted ticket text, so it must not see tokens):
+
+- Every `claude` session, gate, autofix and `workspace.setup` command, and the hook-side gates, run
+  with the driver's environment minus the names in `secrets.strip` (globs, default `GH_TOKEN`,
+  `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `*_TOKEN`, `*_SECRET*`, `*_KEY`, `*PASSWORD*`, `AWS_*`,
+  `AZURE_*`, `GOOGLE_APPLICATION_CREDENTIALS`). Only the driver's own `git` and `gh` calls keep the
+  full environment: the agent never pushes or calls the tracker.
+- Claude Code's own auth and config (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`) are always kept. `workspace.pass_env` (globs,
+  default `[]`) keeps more, e.g. `["AWS_*"]` when Claude Code runs on Bedrock or a gate needs them.
+- `workspace.env` is added on top for gates, autofix and setup commands and the implement and fix
+  sessions (they run the gates). Refine, review and triage sessions, which read ticket, diff or
+  comment text and run no gates, get only the scrubbed environment. Values may use `${VAR}` from the
+  driver's environment (and `{repo}`, `{repo_name}`), so secrets are never committed:
+  `{"DATABASE_URL": "postgres://app:${DB_PASSWORD}@localhost/app"}`. A missing `VAR` is an error:
+  `run` and `address` refuse to start. Inside an implement or fix session (`AGENT_KIT_SESSION` set),
+  gates keep the value the driver already expanded. Whatever a gate gets, the agent can read (it can
+  edit the tests), so put only what the gates need there.
+- `doctor` (`secrets`) lists the names that are stripped (never values), fails on a missing `${VAR}`
+  and warns on a `workspace.env` value with literal text (besides `${VAR}`s) whose name looks like a
+  secret. `run --dry-run` prints the stripped names too.
 
 Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 

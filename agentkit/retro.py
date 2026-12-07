@@ -13,6 +13,7 @@ from .config import DEFAULTS, RETRO_COST_LOG, RETRO_LOG, runs_dir, unknown_keys
 from .kb import similar
 from .llm import cost_by_step
 from .loop import prompt
+from .agentenv import agent_env
 from .util import append_jsonl, clip, error_lines, log, one_line, out, plural, read_json, read_jsonl, slug
 
 SCHEMA = {
@@ -401,7 +402,8 @@ def run(cfg, cwd, since=None, use_llm=True, claude=None):
     try:
         res, _ = (claude or llm.claude)(text, cwd=cwd, step="retro", model=cfg["models"]["retro"],
                                         effort=cfg["effort"]["retro"], schema=SCHEMA, lean=True, system=system,
-                                        tools="", budget=cfg["budget_usd"]["retro"], cost_log=cost_log)
+                                        tools="", budget=cfg["budget_usd"]["retro"], cost_log=cost_log,
+                                        env=agent_env(cfg))
     except llm.LLMError as e:
         failed = e
     row["usd"] = round(sum(c.get("usd") or 0 for c in read_jsonl(cost_log)[seen:]), 4)  # also a failed call's

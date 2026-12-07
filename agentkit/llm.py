@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+from .agentenv import agent_env
 from .util import append_jsonl, log, read_jsonl
 
 
@@ -23,7 +24,9 @@ class LLMError(RuntimeError):
 
 def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=None,
            append_system=None, tools=None, permission_mode=None, allow=None, effort=None,
-           budget=None, resume=None, persist=False, timeout=3600, cost_log=None, stream_log=None):
+           budget=None, resume=None, persist=False, timeout=3600, cost_log=None, stream_log=None, env=None):
+    """env: the session's environment; None = os.environ without secrets (agentenv.agent_env, kit defaults)."""
+    env = agent_env(None) if env is None else env
     fmt = ["stream-json", "--verbose"] if stream_log else ["json"]
     cmd = ["claude", "-p", "--output-format", *fmt, "--strict-mcp-config"]
     if model:
@@ -51,10 +54,11 @@ def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=Non
 
     t0 = time.time()
     if stream_log:
-        d = _stream(cmd, prompt, cwd=cwd, step=step, timeout=timeout, path=stream_log)
+        d = _stream(cmd, prompt, cwd=cwd, step=step, timeout=timeout, path=stream_log, env=env)
     else:
         try:
-            r = subprocess.run(cmd, cwd=cwd, input=prompt, text=True, capture_output=True, timeout=timeout)
+            r = subprocess.run(cmd, cwd=cwd, input=prompt, text=True, capture_output=True, timeout=timeout,
+                               env=env)
         except subprocess.TimeoutExpired:
             raise LLMError(f"{step}: timed out after {timeout}s")
         try:
@@ -85,11 +89,11 @@ def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=Non
     return result, d.get("session_id")
 
 
-def _stream(cmd, prompt, *, cwd, step, timeout, path):
+def _stream(cmd, prompt, *, cwd, step, timeout, path, env=None):
     """Run claude with stream-json: log every event, print tool calls live, return the result event."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
     fired = threading.Event()
 

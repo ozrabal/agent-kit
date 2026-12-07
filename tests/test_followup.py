@@ -1,6 +1,7 @@
 """PR follow-up: new review comments and failed CI. Run: python3 -m unittest tests.test_followup"""
 import copy
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -519,6 +520,25 @@ class Follow(unittest.TestCase):
         self.assertEqual(self.tr.labels[0], (7, "needs_human", "wip"))
         self.assertEqual([x["step"] for x in self.calls], ["fix-ci:1"])
         self.assertEqual((run["status"], run["ci_rounds"], run["overrides"][-1]["was"]), ("pr_open", 1, "needs_human"))
+
+    def test_the_fix_session_gets_the_gate_env_without_secrets(self):
+        self.failing_ci(sha="new9999")
+        self.actions["fix-ci:1"] = {"app.py": "x = 3\n"}
+        self.start()
+        c = self.cfg(workspace={"env": {"MODE": "ci"}})
+        Loop(c, claude=self.claude, tracker=self.tr, environ={**os.environ, "GH_TOKEN": "t"}).address_now(7)
+        env = self.calls[0]["env"]
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertEqual((env["MODE"], env["AGENT_KIT_SESSION"]), ("ci", "1"))
+
+    def test_triage_gets_neither_secrets_nor_workspace_env(self):
+        self.tr.comments = [c(1, body="why x?")]
+        self.triage((1, "reply", "question", "Because y."))
+        self.start()
+        self.address(self.cfg(workspace={"env": {"MODE": "ci"}}), )
+        env = self.calls[0]["env"]
+        self.assertNotIn("MODE", env)
+        self.assertNotIn("AGENT_KIT_SESSION", env)
 
     def test_address_now_refuses_a_run_without_an_open_pr(self):
         self.start(status="implementing")

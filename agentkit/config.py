@@ -18,8 +18,12 @@ DEFAULTS = {
         "mode": "worktree",  # worktree | branch
         "dir": "{repo}/../.agent-wt/{repo_name}",
         "setup": [],
-        "env": {},
+        "env": {},  # values may use ${VAR} from the driver's environment, so secrets need not be committed
+        "pass_env": [],  # names (globs) kept although secrets.strip matches them (Claude Code's own auth always is)
     },
+    # environment names (globs) removed before a claude session, gate, autofix or setup command runs
+    "secrets": {"strip": ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "*_TOKEN", "*_SECRET*", "*_KEY",
+                          "*PASSWORD*", "AWS_*", "AZURE_*", "GOOGLE_APPLICATION_CREDENTIALS"]},
     "autofix": [],
     "gates": [],
     "file_gates": [],  # {"name", "match": glob, "cmd": "... {file}", "timeout"}: run by the post-edit hook
