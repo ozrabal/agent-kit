@@ -35,6 +35,8 @@ Rules for specific paths live in `.knowledge/rules/*.md` (frontmatter `paths: [g
 one-line digest. During a loop run a guard (`guard.protected`, `guard.deny_bash`, `guard.always`)
 blocks edits outside the worktree or on protected paths and risky Bash (push, reset --hard,
 curl | sh, gh pr merge). A block is not an error to work around: do what the message allows.
+In a loop session Bash is limited to read-only commands, `agent-kit kb context`/`gates` and the
+gate commands; use Glob, Grep and Read instead of `find` or `cd`.
 
 ## After finishing work outside the loop
 

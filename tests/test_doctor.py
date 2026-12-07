@@ -77,6 +77,35 @@ class Doctor(unittest.TestCase):
         self.assertFalse(res["config"]["ok"])
         self.assertIn("agent-kit init", res["config"]["hint"])
 
+    def test_unsafe_allow_bash_warns_with_each_entry(self):
+        cfg = config(self.root, {})
+        cfg["implement"]["allow_bash"] = ["pytest *", "make *", "npx *"]
+        res = self.results(cfg, FakeRun(HEALTHY))["allow_bash"]
+        self.assertTrue(res["warn"])
+        self.assertIn("make *", res["hint"])
+        self.assertIn("npx *", res["hint"])
+        self.assertNotIn("pytest", res["hint"])
+        self.assertIn("refuse", res["hint"])
+
+    def test_unsafe_allow_bash_opted_in_still_warns(self):
+        cfg = config(self.root, {})
+        cfg["implement"].update(allow_bash=["make *"], allow_unsafe_bash=True)
+        res = self.results(cfg, FakeRun(HEALTHY))["allow_bash"]
+        self.assertTrue(res["warn"])
+        self.assertNotIn("refuse", res["hint"])
+
+    def test_unsafe_gate_command_warns(self):
+        cfg = config(self.root, {})
+        cfg["gates"] = [{"name": "any", "cmd": "bash"}]
+        self.assertIn("bash *", self.results(cfg, FakeRun(HEALTHY))["allow_bash"]["hint"])
+
+    def test_narrow_allow_bash_passes(self):
+        cfg = config(self.root, {})
+        cfg["implement"]["allow_bash"] = ["pytest *"]
+        res = self.results(cfg, FakeRun(HEALTHY))["allow_bash"]
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["warn"])
+
     def test_unknown_config_keys_warn_but_free_maps_allowed(self):
         user = {"loop": {"max_fix_round": 3}, "modles": {}, "workspace": {"env": {"ANY_NAME": "1"}}}
         res = self.results(config(self.root, user), FakeRun(HEALTHY))

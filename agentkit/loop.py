@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
-from .config import FIXING_REVIEW, IMPLEMENTING, READ_ONLY_BASH, fmt, runs_dir
+from . import allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
+from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
 
@@ -499,20 +499,14 @@ class Loop:
         log("gates: " + ", ".join(f"{r['name']}={'ok' if r['ok'] else 'FAIL'}" for r in rep["results"]))
         return rep
 
-    def _allow(self):
-        rules = list(READ_ONLY_BASH) + list(self.cfg["implement"]["allow_bash"])
-        for g in self.cfg["gates"] + self.cfg["autofix"]:
-            cmd = g["cmd"] if isinstance(g, dict) else g
-            rules.append(" ".join(cmd.split()[:2]) + " *")
-        return [f"Bash({r})" for r in dict.fromkeys(rules)]
-
     def _impl(self, run, ws, text, step, resume=None, model=None, schema=IMPL_SCHEMA, budget=None):
         c = self.cfg
         with hooks.watch(c, ws, step):  # print the session's hook calls live
             res, sid = self.claude(
                 text, cwd=ws, step=step, model=model or c["models"]["implement"], effort=c["effort"]["implement"],
                 schema=schema, tools=c["implement"]["tools"], permission_mode=c["implement"]["permission_mode"],
-                allow=self._allow(), budget=c["budget_usd"][budget or ("fix" if resume else "implement")], resume=resume,
+                allow=allowlist.rules(c), resume=resume,
+                budget=c["budget_usd"][budget or ("fix" if resume else "implement")],
                 persist=True, timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log,
                 stream_log=run.dir / f"{step.replace(':', '-')}.log")
         sessions = (run["sessions"] or []) + [{"step": step.replace(":", "-"), "id": sid or resume}]
@@ -909,6 +903,8 @@ class Loop:
     def address_now(self, number):
         """`agent-kit address <n>`: one pass now. On a needs_human run it is your override: label back to
         in-progress, round limits reset, status pr_open. Returns an exit code."""
+        if self._refused():
+            return 2
         r = Run(self.cfg, number)
         if r["status"] not in (*FOLLOWING, "needs_human") or not r["pr"]:
             log(f"#{number}: no open PR to address (status {r['status'] or 'unknown'})")
@@ -1034,7 +1030,17 @@ class Loop:
         log(f"{run['key']}: poll: {followup.poll_text(row)}")
 
     # --- the loop ----------------------------------------------------------
+    def _refused(self):
+        why = allowlist.refusal(self.cfg)
+        if why:
+            log(f"refusing to start: {why}")
+        return bool(why)
+
     def run(self, ticket=None, wait=False, max_tickets=None, dry=False):
+        if dry:
+            log(allowlist.render(self.cfg))
+        elif self._refused():
+            return 2
         done = 0
         if self.scope and not ticket:
             log(f"scope: {self.scope_spec}")

@@ -4,11 +4,6 @@ from pathlib import Path
 
 from .util import main_root, read_json
 
-READ_ONLY_BASH = [
-    "agent-kit *", "git status*", "git diff*", "git log*", "git show*", "git ls-files*",
-    "rg *", "grep *", "find *", "ls *", "cat *", "head *", "tail *", "wc *", "cd *",
-]
-
 DEFAULTS = {
     "tracker": {
         "type": "github",
@@ -39,6 +34,8 @@ DEFAULTS = {
             r"\bcurl\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b",  # curl ... | sh
             r">>?\s*(~|\$HOME)/", r"\btee\b[^;&|]*\s(~|\$HOME)/",  # writes to ~/
             r"\b(cp|mv)\b[^;&|]*\s(~|\$HOME)(/\S*)?\s*($|[;&|])",
+            # read-only commands of the allowlist that can write files or run a program
+            r"\bgit\b[^;&|]*\s--(output|ext-diff)\b", r"\bgit\s+difftool\b", r"\brg\b[^;&|]*\s--pre\b",
         ],
     },
     # policy "pause": a human merges; "auto": a follow-up poll (run --wait, address) merges a PR once CI is green,
@@ -72,7 +69,8 @@ DEFAULTS = {
     "implement": {
         "permission_mode": "acceptEdits",
         "tools": "Bash,Read,Edit,Write,Glob,Grep",
-        "allow_bash": [],
+        "allow_bash": [],  # extra Bash patterns; gate/autofix commands are allowed exactly already
+        "allow_unsafe_bash": False,  # true: run/address start although allow_bash opens any command
     },
     "review": {
         "tools": "Read,Glob,Grep",

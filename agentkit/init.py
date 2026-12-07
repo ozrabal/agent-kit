@@ -35,8 +35,7 @@ def detect(root):
         pm, ci = _pm(root)
         scripts = pkg.get("scripts", {})
         run = lambda s: f"{pm} run {s}"
-        setup.append(ci)
-        allow.append(f"{pm} run *")
+        setup.append(ci)  # gate and autofix scripts are allowed exactly; nothing else is needed
         for name in ("format", "format:write", "prettier:write"):
             if name in scripts:
                 fix.append({"name": name, "cmd": run(name)})
@@ -54,27 +53,28 @@ def detect(root):
         fix.append({"name": "cargo-fmt", "cmd": "cargo fmt", "cwd": rel})
         gates += [{"name": "clippy", "cmd": "cargo clippy --all-targets -- -D warnings", "cwd": rel},
                   {"name": "cargo-test", "cmd": "cargo test", "cwd": rel}]
-        allow.append("cargo *")
+        allow += ["cargo fmt *", "cargo clippy *", "cargo test *"]
     py = root / "pyproject.toml"
     if py.exists():
         t = py.read_text()
+        allow.append("pytest *")
         if "ruff" in t:
             fix.append({"name": "ruff-format", "cmd": "ruff format ."})
             gates.append({"name": "ruff", "cmd": "ruff check ."})
+            allow.append("ruff *")
         if "mypy" in t:
             gates.append({"name": "mypy", "cmd": "mypy ."})
+            allow.append("mypy *")
         gates.append({"name": "pytest", "cmd": "pytest -q"})
-        allow += ["pytest *", "ruff *", "uv *", "python *"]
     if (root / "go.mod").exists():
         fix.append({"name": "gofmt", "cmd": "gofmt -w ."})
         gates += [{"name": "vet", "cmd": "go vet ./..."}, {"name": "go-test", "cmd": "go test ./..."}]
-        allow.append("go *")
+        allow += ["gofmt *", "go vet *", "go test *"]
     if not gates and (root / "Makefile").exists():
         mk = (root / "Makefile").read_text()
         for t in ("lint", "test"):
             if f"\n{t}:" in "\n" + mk:
                 gates.append({"name": t, "cmd": f"make {t}"})
-        allow.append("make *")
     return {"gates": gates, "autofix": fix, "setup": setup, "env": env, "allow": allow}
 
 
