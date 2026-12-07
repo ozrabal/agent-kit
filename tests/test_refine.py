@@ -227,7 +227,7 @@ class LoopRefine(unittest.TestCase):
 
     def loop(self, mode):
         self.cfg["loop"]["refine"] = mode
-        return Loop(self.cfg, claude=self.claude, tracker=self.tr)
+        return Loop(self.cfg, claude=self.claude, tracker=self.tr, environ={"PATH": "/bin", "GH_TOKEN": "t"})
 
     def test_check_skips_without_llm_or_github_writes(self):
         got = self.loop("check").pick()
@@ -246,6 +246,7 @@ class LoopRefine(unittest.TestCase):
         self.assertTrue(Run(self.cfg, 160)["refine"]["ok"])
 
     def test_auto_proposes_once_comments_and_relabels(self):
+        self.cfg["workspace"]["env"] = {"DB_URL": "${NOPE_42}"}  # refine never builds the gate env
         self.assertEqual(self.loop("auto").pick()["number"], 160)
         self.assertEqual(len(self.claude.calls), 1)
         text, kw = self.claude.calls[0]
@@ -255,6 +256,7 @@ class LoopRefine(unittest.TestCase):
         self.assertIn("The CLI feels clunky", text)
         self.assertIn("no 'acceptance criteria' section", text)
         self.assertEqual(kw["cost_log"], Run(self.cfg, 158).cost_log)
+        self.assertNotIn("GH_TOKEN", kw["env"])  # ticket text is untrusted: no secrets, no workspace.env
         kinds = [w[0] for w in self.tr.writes]
         self.assertEqual(kinds, ["comment", "label"])
         self.assertEqual(self.tr.writes[1], ("label", 158, "ready", "refine"))

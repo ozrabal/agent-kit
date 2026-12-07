@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
+from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
 from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
@@ -167,11 +167,12 @@ def fix_model(cfg, rnd, last):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None):
+    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None):
         self.cfg = cfg
         self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
+        self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
         self.tr = tracker or make(cfg)
@@ -351,7 +352,7 @@ class Loop:
             prop, _ = self.claude(text, cwd=str(self.root), step="refine", model=c["models"]["refine"],
                                   schema=refine.SCHEMA, lean=True, system=prompt("refine-system", max_criteria=rf["max_criteria"]),
                                   tools="", budget=c["budget_usd"]["refine"], timeout=c["loop"]["timeout_seconds"],
-                                  cost_log=run.cost_log)
+                                  cost_log=run.cost_log, env=agentenv.agent_env(c, self.environ))
             self.tr.issue_comment(n, refine.render_comment(prop, chk, bh, n))
             row["source"] = "llm"
             log(f"refine: {key}: proposal posted ({len(prop['criteria'])} criteria, {len(prop['split'])} split, "
@@ -465,7 +466,7 @@ class Loop:
                     sh(["git", "worktree", "add", *args], cwd=self.root)
                 for cmd in w["setup"]:
                     log(f"setup: {cmd}")
-                    sh(fmt(cmd, self.cfg), cwd=ws, env=gates.env(self.cfg), timeout=1800)
+                    sh(fmt(cmd, self.cfg), cwd=ws, env=agentenv.gate_env(self.cfg, self.environ), timeout=1800)
         else:
             ws = self.root
             if out(["git", "status", "--porcelain"], cwd=ws):
@@ -508,7 +509,7 @@ class Loop:
                 allow=allowlist.rules(c), resume=resume,
                 budget=c["budget_usd"][budget or ("fix" if resume else "implement")],
                 persist=True, timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log,
-                stream_log=run.dir / f"{step.replace(':', '-')}.log")
+                stream_log=run.dir / f"{step.replace(':', '-')}.log", env=agentenv.session_env(c, self.environ))
         sessions = (run["sessions"] or []) + [{"step": step.replace(":", "-"), "id": sid or resume}]
         run.set(session=sid or resume, sessions=sessions, impl=res)  # sessions: to match hook log rows
         return res
@@ -539,7 +540,8 @@ class Loop:
         res, _ = self.claude(text, cwd=ws, step="review", model=plan["model"], effort=c["effort"]["review"],
                             schema=REVIEW_SCHEMA, lean=True, system=review_system(c), tools=c["review"]["tools"],
                             budget=c["budget_usd"]["review"], timeout=c["loop"]["timeout_seconds"],
-                            cost_log=run.cost_log, stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log")
+                            cost_log=run.cost_log, stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
+                            env=agentenv.agent_env(c, self.environ))
         block = [f for f in res["findings"] if f["severity"] in c["review"]["block_on"]]
         unmet = [x for x in res["criteria"] if not x["met"]]
         res = _stamped({**res, "pass": not block and not unmet, "plan": plan})
@@ -945,7 +947,8 @@ class Loop:
         text = prompt("triage", key=run["key"], title=run["title"], comments="\n\n".join(map(followup.render, new)))
         res, _ = self.claude(text, cwd=run["ws"], step="triage", model=c["models"]["triage"], schema=TRIAGE_SCHEMA,
                              lean=True, system=prompt("triage-system"), tools="", budget=c["budget_usd"]["triage"],
-                             timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log)
+                             timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log,
+                             env=agentenv.agent_env(c, self.environ))
         ts = int(time.time())
         got = {d["id"]: d for d in res["comments"]}
         rows = [{**got.get(x["id"], {"id": x["id"], "action": "ignore", "reason": "no decision from triage",
@@ -1031,7 +1034,7 @@ class Loop:
 
     # --- the loop ----------------------------------------------------------
     def _refused(self):
-        why = allowlist.refusal(self.cfg)
+        why = allowlist.refusal(self.cfg) or agentenv.env_error(self.cfg, self.environ)
         if why:
             log(f"refusing to start: {why}")
         return bool(why)
@@ -1039,6 +1042,7 @@ class Loop:
     def run(self, ticket=None, wait=False, max_tickets=None, dry=False):
         if dry:
             log(allowlist.render(self.cfg))
+            log(agentenv.stripped_line(self.cfg, self.environ))
         elif self._refused():
             return 2
         done = 0

@@ -20,6 +20,7 @@ import sqlite3
 from pathlib import Path
 
 from . import llm
+from .agentenv import agent_env
 from .util import clip, log, one_line, out
 
 LANG = {
@@ -418,7 +419,7 @@ def _llm_summaries(cfg, cwd, todo, cost_log):
             res, _ = llm.claude(prompt, cwd=cwd, step="summarize", model=cfg["models"]["summarize"],
                                 effort=cfg["effort"]["summarize"], schema=SUM_SCHEMA, lean=True,
                                 system=SUM_SYSTEM, tools="", budget=cfg["budget_usd"]["summarize"],
-                                cost_log=cost_log)
+                                cost_log=cost_log, env=agent_env(cfg))
             for it in res.get("items", []):
                 done[it["path"]] = it["summary"].strip()
         except llm.LLMError as e:

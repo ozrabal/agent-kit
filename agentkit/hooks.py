@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import config, gates, kb
+from . import agentenv, config, gates, kb
 from .util import append_jsonl, log, main_root, read_json, read_jsonl, repo_root, sh, write_json
 
 # Outcomes of a hook call, as logged in .agent/runs/hooks.jsonl.
@@ -69,7 +69,7 @@ def post_edit(cfg, data, run=sh):
         rel = Path(path).resolve().relative_to(root).as_posix()
     except ValueError:
         return _outcome(SKIP, file=path, note="outside the repo")
-    env, results = gates.env(cfg), []
+    env, results = agentenv.gate_env(cfg), []
     for g in cfg["file_gates"]:
         if fnmatch.fnmatch(rel, g["match"]):
             g = {**g, "name": f"{g['name']} {rel}", "cmd": g["cmd"].replace("{file}", shlex.quote(rel))}

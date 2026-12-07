@@ -114,7 +114,7 @@ class Check(unittest.TestCase):
     def check(self, run_one=None, **t):
         setup = t.pop("setup", [])
         c = {**cfg([GATE], enabled=True, **t), "_root": str(self.repo), "review": DEFAULTS["review"],
-             "workspace": {**DEFAULTS["workspace"], "setup": setup}}
+             "workspace": {**DEFAULTS["workspace"], "setup": setup}, "secrets": DEFAULTS["secrets"]}
         ex = _pathspec_excludes(DEFAULTS["review"]["exclude"])
         return tdd.check(c, self.repo, "base", ex, **({"run_one": run_one} if run_one else {}))
 

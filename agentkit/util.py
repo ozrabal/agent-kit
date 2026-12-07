@@ -132,8 +132,3 @@ def clip(text, n):
     text = text or ""
     return text if len(text) <= n else text[:n] + f"\n...[truncated {len(text) - n} chars]"
 
-
-def env_with(extra):
-    env = dict(os.environ)
-    env.update({k: str(v) for k, v in (extra or {}).items()})
-    return env

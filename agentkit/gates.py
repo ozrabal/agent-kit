@@ -3,21 +3,17 @@ LLM fix round only sees the lines that matter."""
 import time
 from pathlib import Path
 
-from .config import fmt
-from .util import compact, env_with, log, sh
+from .agentenv import gate_env
+from .util import compact, log, sh
 
 
 def _norm(g):
     return g if isinstance(g, dict) else {"name": g.split()[-1], "cmd": g}
 
 
-def env(cfg):
-    return env_with({k: fmt(v, cfg) for k, v in cfg["workspace"]["env"].items()})
-
-
 def autofix(cfg, cwd):
     for g in map(_norm, cfg["autofix"]):
-        r = sh(g["cmd"], cwd=Path(cwd) / g.get("cwd", "."), check=False, env=env(cfg), timeout=900)
+        r = sh(g["cmd"], cwd=Path(cwd) / g.get("cwd", "."), check=False, env=gate_env(cfg), timeout=900)
         if r.returncode != 0:
             log(f"autofix '{g['name']}' exited {r.returncode} (ignored)")
 
@@ -34,7 +30,7 @@ def run_one(g, cwd, env, run=sh, timeout=1800):
 
 
 def run(cfg, cwd, only=None, fail_fast=False):
-    results, e = [], env(cfg)
+    results, e = [], gate_env(cfg)
     for g in map(_norm, cfg["gates"]):
         if only and g["name"] not in only:
             continue

@@ -5,7 +5,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import gates, kb
+from . import agentenv, gates, kb
 from .config import fmt
 from .util import out, sh
 
@@ -51,7 +51,7 @@ def check(cfg, ws, upstream, exclude=(), run_one=gates.run_one):
             return res("skipped", "docs only", g=g)
         return res("no_tests", "no test files added or changed", g=g)
     base = Path(tempfile.mkdtemp(prefix="agent-kit-tdd-")) / "base"
-    e = gates.env(cfg)
+    e = agentenv.gate_env(cfg)
     try:
         sh(["git", "worktree", "add", "-q", "--detach", str(base), upstream], cwd=ws)
         for cmd in cfg["workspace"]["setup"]:

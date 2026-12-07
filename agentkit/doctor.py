@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import allowlist, hooks, kb, retro, scope, tdd
+from . import agentenv, allowlist, hooks, kb, retro, scope, tdd
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -18,6 +18,11 @@ TOOLS = {
 
 def result(name, ok, hint=""):
     return {"name": name, "ok": bool(ok), "warn": False, "hint": "" if ok else hint}
+
+
+def info(name, note):
+    """Passed, with a note shown on the OK line."""
+    return {"name": name, "ok": True, "warn": False, "hint": note}
 
 
 def warning(name, hint):
@@ -188,6 +193,20 @@ def check_allow_bash(ctx):
                                   + "; ".join(map(allowlist.describe, found)) + f"; {then}")]
 
 
+def check_secrets(ctx):
+    """Secret names kept out of sessions and gates (names only); workspace.env ${VAR}s that are not set;
+    literal workspace.env values whose names look like secrets (they sit in the committed config)."""
+    missing = agentenv.env_error(ctx.cfg, ctx.environ)
+    if missing:
+        return [result("secrets", False, f"{missing}: export it before agent-kit runs, or fix the value")]
+    note = agentenv.stripped_line(ctx.cfg, ctx.environ)
+    literal = agentenv.literal_secrets(ctx.cfg)
+    if literal:
+        return [warning("secrets", f"workspace.env {', '.join(literal)} holds a literal value that looks like a "
+                                   f"secret: use ${{VAR}} from your environment so it is not committed; {note}")]
+    return [info("secrets", note)]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -202,13 +221,14 @@ def check_retro(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
-          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_knowledge_base, check_hooks,
+          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_knowledge_base, check_hooks,
           check_hook_errors, check_guard, check_retro]
 
 
 class Ctx:
-    def __init__(self, cfg, run, run_gates, user_settings):
+    def __init__(self, cfg, run, run_gates, user_settings, environ=None):
         self.cfg, self.run, self.run_gates, self.user_settings = cfg, run, run_gates, user_settings
+        self.environ = environ  # None: os.environ
 
 
 def check(cfg, run=sh, run_gates=None, user_settings=None):
@@ -226,5 +246,7 @@ def render(results):
     def line(r):
         if not r["ok"]:
             return f"FAIL {r['name']} -> {r['hint']}"
-        return f"WARN {r['name']} -> {r['hint']}" if r["warn"] else f"OK   {r['name']}"
+        if r["warn"]:
+            return f"WARN {r['name']} -> {r['hint']}"
+        return f"OK   {r['name']}" + (f" -> {r['hint']}" if r["hint"] else "")
     return "\n".join(map(line, results))
