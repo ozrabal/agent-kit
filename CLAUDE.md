@@ -16,7 +16,8 @@ and summarize. Read `README.md` for the flow.
 ## Layout
 
 - `agentkit/cli.py`: commands. `loop.py`: ticket loop. `kb.py`: knowledge base.
-  `tracker.py`: issue tracker adapters. `gates.py`: gates and autofix. `prompts/`: LLM prompts.
+  `tracker.py`: issue tracker adapters. `gates.py`: gates and autofix. `allowlist.py`: Bash allowlist
+  of implement and fix sessions and its lint. `prompts/`: LLM prompts.
 - `skills/agent-kit/SKILL.md`: the Claude skill, linked into `~/.claude/skills` by `install.sh`.
 
 ## Checks

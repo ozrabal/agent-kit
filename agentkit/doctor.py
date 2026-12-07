@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import hooks, kb, retro, scope, tdd
+from . import allowlist, hooks, kb, retro, scope, tdd
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -177,6 +177,17 @@ def check_loop_modes(ctx):
     return res
 
 
+def check_allow_bash(ctx):
+    """Bash allowlist entries that let a session run any command (ticket text is untrusted)."""
+    found, refused = allowlist.check(ctx.cfg)
+    if not found:
+        return [result("allow_bash", True)]
+    then = ("run and address refuse to start until you narrow them or set implement.allow_unsafe_bash: true"
+            if refused else "implement.allow_unsafe_bash is true, so run starts anyway")
+    return [warning("allow_bash", "the Bash allowlist opens any command: "
+                                  + "; ".join(map(allowlist.describe, found)) + f"; {then}")]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -191,7 +202,7 @@ def check_retro(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
-          check_gates, check_tdd, check_loop_modes, check_knowledge_base, check_hooks,
+          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_knowledge_base, check_hooks,
           check_hook_errors, check_guard, check_retro]
 
 

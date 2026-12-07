@@ -27,14 +27,14 @@ python3 -m unittest discover -s tests
 ```sh
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
-agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB
+agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB, allow_bash
 agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
 agent-kit report [--json]      # cost, tokens, fix and review rounds per ticket run
 agent-kit log 12               # what Claude did on ticket #12: tool calls, errors, denials, hook calls
 agent-kit refine 12            # ready? (criteria, size) if not: LLM proposal as a comment, label needs-refinement
 agent-kit refine --apply 12    # apply the posted proposal: criteria into the body, or create the split issues
-agent-kit run --dry-run        # show the prompt for the next ticket, change nothing
+agent-kit run --dry-run        # show the Bash allowlist and the prompt for the next ticket, change nothing
 agent-kit run                  # do the next unblocked ticket, open a PR, pause for merge
 agent-kit run --wait           # keep going: poll open PRs (comments, CI, merges), then the next ticket
                                # with merge.policy "auto" the polls also merge a green PR
@@ -297,8 +297,29 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `tracker.labels`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `kb.exclude`, `file_gates`,
+`models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
+
+Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule
+may open arbitrary commands):
+
+- Always allowed: read-only kit commands (`agent-kit kb context *`, `agent-kit kb stats`,
+  `agent-kit gates`, `agent-kit gates *`), read-only git (`status`, `diff`, `log`, `show`,
+  `ls-files`), `rg`, `grep`, `ls`, `cat`, `head`, `tail`, `wc`. No other `agent-kit` command, no `find`
+  or `cd` (Glob, Grep and Read cover them). The guard denies their flags that write files or run a
+  program (`git --output`, `--ext-diff`, `git difftool`, `rg --pre`).
+- Each `gates` and `autofix` command exactly, alone or followed by extra arguments
+  (`Bash(<cmd>)`, `Bash(<cmd> *)`), never a shortened prefix.
+- `implement.allow_bash`: extra patterns, e.g. `pytest *`, `cargo test *`. `init` proposes narrow
+  ones from the detected stack. Entries that open any command are flagged (also in the `cmd:*`
+  form, and the `<cmd> *` rule of a gate or autofix command): `*` alone; wrappers with a wildcard
+  (`env`, `xargs`, `eval`, `exec`, `sudo`, `su`, `nice`, `timeout`, `find`, `awk`, `pip`, `docker`, ...);
+  launchers without a named package (`npx *`, `pnpm exec *`); interpreters and shells with `-c`/`-e`,
+  `-m pip`, or without a named script or module (`python *`, `python3 -m *`, `sh *`, `java *`); and
+  runners with any target (`make *`, `npm *`, `npm run *`, `cargo *`, `go *`, `uv run *`, `git *`).
+  `doctor` warns about them (`allow_bash`); `run` and `address` refuse to start unless
+  `implement.allow_unsafe_bash` is `true` (default `false`). `run --dry-run` prints the final list and
+  the findings.
 
 Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 
@@ -325,7 +346,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   Edit/Write/MultiEdit/NotebookEdit outside the worktree or on `guard.protected` paths (default
   `.git/*`, `.agent/*`, `.github/workflows/*`, `.claude/*`), and Bash commands matching a
   `guard.deny_bash` regex (default: `git push`, `git reset --hard`, `rm -rf /`, `curl ... | sh`,
-  `gh pr merge`, `rm -rf ~`, redirects, `tee`, `cp`, `mv` into `~/`). The block message says what is allowed instead. Outside a
+  `gh pr merge`, `rm -rf ~`, redirects, `tee`, `cp`, `mv` into `~/`, `git --output`/`--ext-diff`/`difftool`,
+  `rg --pre`). The block message says what is allowed instead. Outside a
   run it does nothing unless `guard.always` is `true` (then the repo is the scope). Denials show in
   `agent-kit log <n>` as `hook guard ...: BLOCK`, in `agent-kit report` as `guard_blk`, and in
   `doctor` (last `hooks.error_window_hours`).

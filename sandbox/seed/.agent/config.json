@@ -14,7 +14,7 @@
   "loop": {"max_fix_rounds": 1, "max_review_rounds": 1, "timeout_seconds": 900},
   "models": {"implement": "sonnet", "review": "sonnet", "summarize": "haiku"},
   "budget_usd": {"implement": 1, "fix": 0.5, "review": 0.5, "summarize": 0.1},
-  "implement": {"allow_bash": ["python3 -m unittest*", "python3 -m todo.cli*"]},
+  "implement": {"allow_bash": ["python3 -m unittest *", "python3 -m todo.cli *"]},
   "kb": {"llm_summaries": false},
   "pr": {"sections": ["Summary", "Evidence"], "include_review": true, "draft_on_fail": true}
 }
