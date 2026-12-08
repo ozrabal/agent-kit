@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import agentenv, config, gates, kb
+from . import agentenv, config, gates, kb, protect
 from .util import append_jsonl, log, main_root, read_json, read_jsonl, repo_root, sh, write_json
 
 # Outcomes of a hook call, as logged in .agent/runs/hooks.jsonl.
@@ -141,10 +141,11 @@ def guard(cfg, data):
             rel = (Path(cwd) / path).resolve().relative_to(root).as_posix()
         except ValueError:
             return _deny(tool, f"{path} is outside the worktree", f"edit files inside {root}", file=path)
-        hit = next((p for p in g["protected"] if fnmatch.fnmatch(rel, p)), None)
-        if hit:
-            return _deny(tool, f"{rel} is protected ({hit})",
-                         f"edit project files inside {root} except {', '.join(g['protected'])}", file=path)
+        p = _protected(cfg, run, root)
+        why = protect.reason(rel, g["protected"], p["files"], p["allowed"])
+        if why:
+            return _deny(tool, f"{rel} {why}", f"edit project files inside {root} except "
+                         f"{', '.join(g['protected'] + p['files'])} (unless the ticket names the file)", file=path)
         return _outcome(PASS, tool=tool, file=path)
     if tool == "Bash":
         cmd = inp.get("command") or ""
@@ -155,6 +156,13 @@ def guard(cfg, data):
                          "commits, pushes and opens the PR", command=cmd[:300])
         return _outcome(PASS, tool=tool, command=cmd[:300])
     return _outcome(SKIP, tool=tool, note="not a guarded tool")
+
+
+def _protected(cfg, run, root):
+    """The run's recorded `protected` {files, allowed}; outside a run (guard.always) the tracked gate files."""
+    if run and run.get("protected"):
+        return run["protected"]
+    return {"files": protect.gate_files(cfg, protect.tracked_files(cfg, root)), "allowed": []}
 
 
 def _deny(tool, why, allowed, **row):

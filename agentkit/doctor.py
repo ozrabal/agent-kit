@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, kb, retro, scope, tdd, trust
+from . import agentenv, allowlist, hooks, kb, protect, retro, scope, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -213,6 +213,13 @@ def check_trust(ctx):
     return [warning("trust", f"{note}: {bad}") if bad else info("trust", note)]
 
 
+def check_protected(ctx):
+    """The paths implement and fix sessions may not change (protect.py): a warning when kit internals are left out."""
+    note = protect.line(ctx.cfg, protect.tracked_files(ctx.cfg, ctx.cfg["_root"], run=ctx.run))
+    bad = protect.problem(ctx.cfg)
+    return [warning("protected", f"{note}: {bad}") if bad else info("protected", note)]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -227,7 +234,7 @@ def check_retro(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
-          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust,
+          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
           check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_retro]
 
 

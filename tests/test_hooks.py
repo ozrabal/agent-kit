@@ -266,10 +266,11 @@ class Guard(HookTest):
         self.ws = self.root / "wt" / "5-fix-readme"
         self.ws.mkdir(parents=True)
 
-    def active(self, status="implementing"):
+    def active(self, status="implementing", **state):
         from agentkit.util import write_json
         write_json(runs_dir(config(self.root)) / "5" / "state.json",
-                   {"number": 5, "ws": str(self.ws), "status": status, "sessions": [{"step": "implement", "id": "s1"}]})
+                   {"number": 5, "ws": str(self.ws), "status": status, "sessions": [{"step": "implement", "id": "s1"}],
+                    **state})
 
     def guard(self, tool, tool_input, **cfg_over):
         cfg = config(self.root, **cfg_over)
@@ -303,6 +304,41 @@ class Guard(HookTest):
         for p in (".git/config", ".agent/config.json", ".github/workflows/ci.yml", ".claude/settings.json"):
             self.assertEqual(self.guard("Write", {"file_path": str(self.ws / p)})[0], 2, p)
         self.assertEqual(self.guard("NotebookEdit", {"notebook_path": str(self.ws / ".git/x.ipynb")})[0], 2)
+
+    def test_git_hook_folders_and_all_of_github_are_protected_at_any_depth(self):
+        self.active()
+        for p in (".husky/pre-commit", ".husky/_/husky.sh", ".githooks/pre-push", ".github/dependabot.yml",
+                  ".github/actions/setup/action.yml", ".git/hooks/pre-commit"):
+            code, msg = self.guard("Edit", {"file_path": str(self.ws / p)})[:2]
+            self.assertEqual(code, 2, p)
+            self.assertIn("is protected", msg)
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "src/.github.py")})[0], 0)
+
+    def test_gate_files_of_the_run_are_protected_unless_the_ticket_names_them(self):
+        self.active(protected={"files": ["scripts/check.sh", "tools/lint.py"], "allowed": ["tools/lint.py"]})
+        code, msg = self.guard("Write", {"file_path": str(self.ws / "scripts/check.sh")})[:2]
+        self.assertEqual(code, 2)
+        self.assertIn("scripts/check.sh is run by a gate", msg)
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "tools/lint.py")})[0], 0)
+
+    def test_a_ticket_naming_a_github_file_unlocks_it_but_not_claude_settings(self):
+        self.active(protected={"files": [], "allowed": [".github/workflows/ci.yml", ".claude/settings.json"]})
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / ".github/workflows/ci.yml")})[0], 0)
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / ".claude/settings.json")})[0], 2)
+
+    def test_always_outside_a_run_protects_tracked_gate_files(self):
+        import subprocess
+        (self.ws / "check.sh").write_text("exit 0\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.ws, check=True)
+        subprocess.run(["git", "add", "check.sh"], cwd=self.ws, check=True)
+        over = {"guard": {**DEFAULTS["guard"], "always": True}, "gates": ["sh check.sh"]}
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "check.sh")}, **over)[0], 2)
+
+    def test_double_star_in_a_protected_pattern_also_matches_no_folder(self):
+        self.active()
+        over = {"guard": {**DEFAULTS["guard"], "protected": ["ci/**/run.sh"]}}
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "ci/run.sh")}, **over)[0], 2)
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "ci/a/b/run.sh")}, **over)[0], 2)
 
     def test_risky_bash_is_denied(self):
         self.active()

@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd, trust
+from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, tdd, trust
 from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
@@ -525,6 +525,36 @@ class Loop:
         return bool(out(["git", "status", "--porcelain"], cwd=ws)) or bool(
             out(["git", "rev-list", f"{self.upstream}..HEAD"], cwd=ws))
 
+    def _protect(self, run, ws, issue):
+        """Record state.json `protected` (gate files of the base, protected paths the ticket names) for the guard
+        and the protected-files check. Returns it."""
+        p = protect.state(self.cfg, protect.tracked_files(self.cfg, ws), f"{issue['title']}\n{issue['body'] or ''}")
+        run.set(protected=p)
+        return p
+
+    def _changes_protected(self, run, ws, issue):
+        """The protected-files check in the quality rounds: a hit is a failed review entry and a failure with no
+        fix rounds (the guard keeps fix sessions off these files, so only a human can resolve it). None when clean."""
+        found = self._protected_findings(run, ws, issue)
+        if not found:
+            return None
+        plan = {"run": False, "model": None, "reason": protect.ISSUE, "tier": "skip"}
+        res = _stamped({"skipped": protect.ISSUE, "protected": True, "pass": False, "findings": found,
+                        "criteria": [], "plan": plan})
+        run.set(reviews=(run["reviews"] or []) + [res])
+        return {"reason": protect.ISSUE, "details": _findings_md(found, [])}
+
+    def _protected_findings(self, run, ws, issue=None):
+        """protect.findings (no LLM) for the branch's changes, committed or not, renames as delete + add."""
+        p = run["protected"] or self._protect(run, ws, issue or self.tr.get(run["number"]))
+        base = out(["git", "merge-base", self.upstream, "HEAD"], cwd=ws)
+        changed = out(["git", "diff", "--name-only", "--no-renames", base], cwd=ws).splitlines()
+        changed += out(["git", "ls-files", "--others", "--exclude-standard"], cwd=ws).splitlines()
+        found = protect.findings(list(dict.fromkeys(changed)), self.cfg["guard"]["protected"], p["files"], p["allowed"])
+        if found:
+            log(f"protected-files check: FAIL ({len(found)} file(s): {', '.join(f['file'] for f in found)})")
+        return found
+
     def _commit(self, ws, msg):
         if out(["git", "status", "--porcelain"], cwd=ws):
             sh(["git", "add", "-A"], cwd=ws)
@@ -651,6 +681,7 @@ class Loop:
         failure = None
         try:
             ws = self.workspace(run, issue)
+            self._protect(run, ws, issue)
             if answers:
                 impl = self._resume_answered(run, ws, issue, impl_prompt, answers)
             elif run["session"] and self._has_changes(ws):
@@ -768,9 +799,15 @@ class Loop:
         review_round = 0
         run.set(fix_rounds=run["fix_rounds"] or 0)
         while True:
+            failure = self._changes_protected(run, ws, issue)
+            if failure:
+                return failure
             rep = self._gate_rounds(run, ws, key)
             if not rep["ok"]:
                 return {"reason": "gates still failing after fix rounds", "details": gates.render(rep)}
+            failure = self._changes_protected(run, ws, issue)
+            if failure:
+                return failure
             self._commit(ws, f"{key}: {issue['title'].split(':', 1)[-1].strip()}" if review_round == 0
                          else f"{key}: address review round {review_round}")
             rv, block, unmet = self._review(run, ws, issue)
@@ -835,7 +872,9 @@ class Loop:
         if lines:
             parts += ["## Gates", "", "\n".join(lines), ""]
         reviews = run["reviews"] or []
-        if c["pr"]["include_review"] and reviews and reviews[-1].get("skipped"):
+        if c["pr"]["include_review"] and reviews and reviews[-1].get("protected"):
+            parts += ["## Automated review", "", f"Automated review not run: {protect.ISSUE} (see Needs a human).", ""]
+        elif c["pr"]["include_review"] and reviews and reviews[-1].get("skipped"):
             parts += ["## Automated review", "", f"Automated review skipped: {reviews[-1]['skipped']}"
                       + ("" if reviews[-1].get("pass", True) else "; failed by the red/green check"), ""]
         elif c["pr"]["include_review"] and reviews:
@@ -1038,11 +1077,14 @@ class Loop:
             self._fix(run, ws, prompt("fix", key=key, reason=f"{intro}\n\n{reason}", details=details),
                       step, rnd, last, f"{kind}-fix")
         rep = self._gate_rounds(run, ws, key)
+        found = self._protected_findings(run, ws) if rep["ok"] else []
         head = out(["git", "rev-parse", "HEAD"], cwd=ws)
-        if rep["ok"]:
+        if rep["ok"] and not found:
             self._commit(ws, f"{key}: {msg}")
         if not rep["ok"]:
             row["result"] = "gates failing"
+        elif found:
+            row["result"] = "changes protected files"
         elif out(["git", "rev-parse", "HEAD"], cwd=ws) == head:
             row["result"] = "no changes"
         else:
@@ -1053,6 +1095,8 @@ class Loop:
         log(f"{key}: {step}: {row['result']}" + (f" {row['commit']}" if row.get("commit") else ""))
         if row["result"] == "gates failing":
             self._needs_human(run, f"gates still failing after {step} and its gate fix rounds", gates.render(rep))
+        elif found:
+            self._needs_human(run, f"{step} {protect.ISSUE}; nothing was pushed", _findings_md(found, []))
         elif row["result"] == "no changes":
             self._needs_human(run, f"{step} changed nothing", details)
         return row["result"]
@@ -1080,6 +1124,7 @@ class Loop:
             log(allowlist.render(self.cfg))
             log(agentenv.stripped_line(self.cfg, self.environ))
             log(f"trust: {trust.line(self.cfg)}")
+            log(f"protected: {protect.line(self.cfg, protect.tracked_files(self.cfg, self.root))}")
         elif self._refused():
             return 2
         done = 0

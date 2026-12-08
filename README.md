@@ -34,7 +34,7 @@ agent-kit report [--json]      # cost, tokens, fix and review rounds per ticket 
 agent-kit log 12               # what Claude did on ticket #12: tool calls, errors, denials, hook calls
 agent-kit refine 12            # ready? (criteria, size) if not: LLM proposal as a comment, label needs-refinement
 agent-kit refine --apply 12    # apply the posted proposal: criteria into the body, or create the split issues
-agent-kit run --dry-run        # show the Bash allowlist and the prompt for the next ticket, change nothing
+agent-kit run --dry-run        # show the Bash allowlist, protected paths and the prompt for the next ticket, change nothing
 agent-kit run                  # do the next unblocked ticket, open a PR, pause for merge
 agent-kit run --wait           # keep going: poll open PRs (comments, CI, merges), then the next ticket
                                # with merge.policy "auto" the polls also merge a green PR
@@ -61,6 +61,7 @@ are local.
 | implement | LLM (full Claude Code, scoped tools and Bash allowlist) |
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
 | autofix (formatters), then gates; failures compacted to the relevant lines | script |
+| protected-files check: a change to a protected path or gate file the ticket does not name fails the ticket (before the gates and before the review) | script |
 | fix gate failures, up to `loop.max_fix_rounds` (the last one on `models.escalate`, if set) | LLM, same session resumed |
 | commit | script |
 | red/green (`loop.tdd`, opt-in): the branch's new tests run on a base worktree, must fail there | script |
@@ -366,6 +367,28 @@ Secrets (the implement session reads untrusted ticket text, so it must not see t
   and warns on a `workspace.env` value with literal text (besides `${VAR}`s) whose name looks like a
   secret. `run --dry-run` prints the stripped names too.
 
+Protected inputs (the implement session must not change what judges its work):
+
+- `guard.protected` (globs; `**` crosses folders and also matches none) defaults to `.git/**`,
+  `.agent/**`, `.claude/**`, `.github/**`, `.husky/**`, `.githooks/**`. At run start the loop also
+  collects the gate files: tracked files (on `origin/<base>`) that a gate, autofix or file-gate command
+  names as a word or a `--flag=value`, from the repo root or the command's `cwd` (e.g. `scripts/check.sh`
+  in `bash scripts/check.sh`). Both go
+  into `state.json` `protected`, and the guard blocks edits to them during implement and fix.
+- A ticket that names a file by its exact repo path in the title or body (e.g. "update
+  `scripts/check.sh`", or `Makefile` for a gate file) unlocks it, except under `.git/**`, `.agent/**`
+  and `.claude/**`. Any mention counts, also "do not touch `scripts/check.sh`".
+- The protected-files check (script, no LLM) runs after implement, before the gates and again before
+  the review: every changed, added, deleted or renamed path that is protected or a gate file and not
+  named by the ticket becomes a `major` finding "changes its own gates or CI". The ticket then fails
+  at once (draft PR, `needs-human`), with no fix rounds and no review call: a fix session could not
+  revert it through the guard anyway. A review that would be skipped (docs only, small) does not hide it.
+  A fix after the PR is open (CI, review comments) is checked the same way before its push: a hit is
+  not pushed and the run goes to `needs-human`. Autofix changes count too, so keep formatters off
+  protected paths.
+- `run --dry-run` and `doctor` (`protected`) print the protected patterns, the gate files and the
+  ticket rule; doctor warns when `guard.protected` leaves out `.git/**`, `.agent/**` or `.claude/**`.
+
 Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 
 - `file_gates`: run after Claude edits a matching file, e.g.
@@ -388,8 +411,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   `doctor` warns about hook errors in the last `hooks.error_window_hours` (default `24`).
 - `guard.*`: a PreToolUse scope guard (`agent-kit hook guard`). During a loop run (a run whose
   worktree is the session's checkout and that is still implementing or fixing) it blocks
-  Edit/Write/MultiEdit/NotebookEdit outside the worktree or on `guard.protected` paths (default
-  `.git/*`, `.agent/*`, `.github/workflows/*`, `.claude/*`), and Bash commands matching a
+  Edit/Write/MultiEdit/NotebookEdit outside the worktree, on `guard.protected` paths or on the run's
+  gate files (see Protected inputs above), and Bash commands matching a
   `guard.deny_bash` regex (default: `git push`, `git reset --hard`, `rm -rf /`, `curl ... | sh`,
   `gh pr merge`, `rm -rf ~`, redirects, `tee`, `cp`, `mv` into `~/`, `git --output`/`--ext-diff`/`difftool`,
   `rg --pre`). The block message says what is allowed instead. Outside a

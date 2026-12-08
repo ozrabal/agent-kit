@@ -101,6 +101,14 @@ class PrBody(unittest.TestCase):
         body = pr_body([{"skipped": "docs only", "pass": True, "plan": {"run": False, "model": None, "reason": "docs only"}}])
         self.assertIn("## Automated review\n\nAutomated review skipped: docs only", body)
 
+    def test_protected_files_check_says_the_review_did_not_run(self):
+        f = {"severity": "major", "file": "ci.sh", "line": 0, "issue": "changes its own gates or CI: ci.sh is run by a gate",
+             "fix": "revert it"}
+        body = pr_body([{"skipped": "changes its own gates or CI", "protected": True, "pass": False, "findings": [f], "criteria": [],
+                         "plan": {"run": False, "model": None, "reason": "changes its own gates or CI"}}])
+        self.assertIn("Automated review not run: changes its own gates or CI (see Needs a human).", body)
+        self.assertNotIn("red/green", body)
+
     def test_review_names_model_and_reason(self):
         rv = {"pass": True, "criteria": [{"criterion": "works", "met": True, "evidence": "t"}], "findings": [],
               "lessons": [], "plan": {"run": True, "model": "sonnet", "reason": "12 changed lines, ordinary paths"}}
