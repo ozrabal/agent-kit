@@ -34,7 +34,7 @@ DEFAULTS = {
               "error_window_hours": 24},
     "guard": {  # PreToolUse scope guard; active during a loop run, or always when "always" is true
         "always": False,
-        "protected": [".git/*", ".agent/*", ".github/workflows/*", ".claude/*"],
+        "protected": [".git/**", ".agent/**", ".claude/**", ".github/**", ".husky/**", ".githooks/**"],
         "deny_bash": [
             r"\bgit\s+push\b", r"\bgit\s+reset\s+--hard\b", r"\bgh\s+pr\s+merge\b",
             r"\brm\s+(-\S+\s+)*(/|~/?|\$HOME/?)(\*|\s|$)",  # rm -rf / or ~
