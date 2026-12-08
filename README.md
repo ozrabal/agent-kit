@@ -53,6 +53,7 @@ are local.
 |---|---|
 | reconcile merged PRs: label `done`, close issue, remove worktree | script |
 | pick the lowest ready issue whose "Blocked by" issues are all done | script |
+| trust check: author or ready-labeller trusted, body and title not changed by an untrusted user since labelling (`tracker.trusted_authors_only`) | script |
 | refine check: "Acceptance criteria" items, size; a ticket that fails is skipped (`loop.refine`) | script |
 | refine proposal for a skipped ticket (`loop.refine: "auto"`): comment + label `needs-refinement` | LLM (lean, once per body) |
 | label `in-progress`, worktree from `origin/<base>`, setup commands | script |
@@ -296,7 +297,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 ## Config (`.agent/config.json`)
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
-`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
+`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
 
@@ -320,6 +321,28 @@ may open arbitrary commands):
   `doctor` warns about them (`allow_bash`); `run` and `address` refuse to start unless
   `implement.allow_unsafe_bash` is `true` (default `false`). `run --dry-run` prints the final list and
   the findings.
+
+Trusted tickets (`tracker.trusted_authors_only`, default `true`; ticket text goes verbatim into the
+implement, review, refine and fix prompts):
+
+- A ready issue is a ticket only when its author **or** the actor who applied the ready label (the
+  last time) has an association in `pr.trusted_associations`. A maintainer vouches for an outside
+  issue by labelling it. A label actor's or editor's association comes from the repo collaborator
+  permission: the repo owner is `OWNER`, `admin`/`maintain`/`write` is `COLLABORATOR`, anything
+  else (`triage`, `read`, a bot without access) is `NONE`.
+- The body and title are frozen once labelled: if a user who is not trusted edits the body or renames
+  the issue after the ready label was applied, `run` skips it, comments the reason and swaps the label
+  to `needs-refinement`; check the change and set the ready label again. Changes by trusted users do
+  not count. `refine --apply` edits the body as your `gh` user, so it counts as trusted when that user
+  has write access or more (it never sets the ready label, so a human labels after it anyway). If the
+  ready labelling is not found in the issue timeline, every untrusted change counts.
+- One GraphQL call per ready issue (plus one permission call per other label actor, editor or renamer),
+  cached per issue version for the run. A failed check (gh error, or a permission call that fails
+  other than with 404) refuses the ticket ("trust check failed") and logs why.
+- `status` shows `UNTRUSTED #n title: <reason>`; `next`, `run` and `run --ticket N` log
+  `trust: #n not taken: <reason>` (a run that already exists resumes without the check).
+  `run --dry-run` and `doctor` (`trust`) print the rule; doctor warns when it is off or when
+  `pr.trusted_associations` is empty. `false` restores the old behaviour: any ready issue is a ticket.
 
 Secrets (the implement session reads untrusted ticket text, so it must not see tokens):
 
@@ -408,6 +431,7 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   post triage reply drafts on the PR; otherwise they are only in `.agent/runs/<n>/replies.md`.
   `pr.trusted_associations` (default `["OWNER", "MEMBER", "COLLABORATOR"]`): only comments by these
   GitHub author associations are triaged, so a stranger's comment on a public repo cannot steer the agent.
+  The same list decides which ticket authors and ready-labellers are trusted (`tracker.trusted_authors_only`).
   `tracker.labels.needs_human` (default `needs-human`): set when the follow-up gives up (doctor
   checks that the label exists).
 - `retro` (for `agent-kit retro`): `min_runs` (default 2, different runs a gate error, finding or

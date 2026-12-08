@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd
+from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, questions, refine, report, scope, tdd, trust
 from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
@@ -173,6 +173,7 @@ class Loop:
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
         self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
+        self._told = set()  # (number, reason) already logged by _not_taken
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
         self.tr = tracker or make(cfg)
@@ -205,9 +206,34 @@ class Loop:
         sh(["git", "branch", "-D", r["branch"]], cwd=self.root, check=False)
 
     def candidates(self):
-        """The tracker's ready candidates inside the scope (all of them without one)."""
+        """The tracker's ready, trusted candidates inside the scope (all of them without one)."""
+        return [c for c in self._all_candidates() if not c.get("untrusted")]
+
+    def _all_candidates(self):
+        """Ready candidates inside the scope, untrusted ones (trust.py) included: status shows why they wait."""
         cands = self.tr.candidates()
         return [c for c in cands if scope.matches(self.scope, c["key"], c["number"])] if self.scope else cands
+
+    def _screen(self, dry=False):
+        """Say why each untrusted ready ticket is not taken (once per reason); see _not_taken."""
+        for c in self._all_candidates():
+            if c.get("untrusted"):
+                self._not_taken(c, c["untrusted"], dry)
+
+    def _not_taken(self, issue, why, dry):
+        """Log why a ticket is not taken. A body or title changed by an untrusted user after labelling (not on a dry
+        call) goes back to the refine label with a comment, so a human checks the edit and labels it again."""
+        n = issue["number"]
+        if (n, why) not in self._told:
+            self._told.add((n, why))
+            log(f"trust: #{n} not taken: {why}")
+        t = self.cfg["tracker"]["labels"]
+        if why == trust.EDITED and not dry and t["ready"] in self.tr.get(n)["labels"]:
+            self.tr.set_status(n, "ready", "refine")
+            self.tr.issue_comment(n, f"Not taken as a ticket: {why}. A user who is not trusted (`pr.trusted_associations`) "
+                                     f"changed the body or title after `{t['ready']}` was applied. Check the edit, then set "
+                                     f"`{t['ready']}` again.\n\n{followup.MARKER}")
+            log(f"trust: #{n} labelled {t['refine']}; check the edit and set {t['ready']} again")
 
     def in_scope(self, r):
         """True when the run's ticket is in the scope (or there is no scope)."""
@@ -221,6 +247,7 @@ class Loop:
     def scope_left(self):
         """In-scope tickets that are not done, as '#<n> <title>: <why>' lines (logged when a scoped run stops)."""
         names, runs = self.cfg["tracker"]["labels"], {r["number"]: r["status"] for r in all_runs(self.cfg)}
+        untrusted = {c["number"]: c.get("untrusted") for c in self._all_candidates()}
         lines = []
         for n, i in sorted(self.tr.issues().items()):
             key = self.tr.key(i)
@@ -228,7 +255,7 @@ class Loop:
                 continue
             unmet = [b for b in self.tr.blockers(i) if not self.tr.is_done(self.tr.get(b))]
             reasons = refine.check(i.get("body"), self.cfg["refine"])["reasons"] if self.cfg["loop"]["refine"] != "off" else []
-            why = undone_reason(i["labels"], names, self.tr.is_done(i), unmet, runs.get(n), reasons)
+            why = undone_reason(i["labels"], names, self.tr.is_done(i), unmet, runs.get(n), reasons, untrusted.get(n))
             if why:
                 lines.append(f"#{n} {i['title']}: {why}")
         return lines
@@ -250,9 +277,11 @@ class Loop:
         lines, shown, mode = [], set(), self.cfg["loop"]["refine"]
         if self.scope:
             lines.append(f"SCOPE   {self.scope_spec}")
-        for c in self.candidates():
+        for c in self._all_candidates():
             chk = refine.check(c.get("body"), self.cfg["refine"]) if mode != "off" else {"ok": True}
-            if c["unmet"]:
+            if c.get("untrusted"):
+                lines.append(f"UNTRUSTED #{c['number']} {c['title']}: {c['untrusted']}")
+            elif c["unmet"]:
                 lines.append(f"BLOCKED #{c['number']} {c['title']} waits on {', '.join('#%d' % u for u in c['unmet'])}")
             elif not chk["ok"]:
                 shown.add(c["number"])
@@ -293,7 +322,14 @@ class Loop:
         if number:
             i = self.tr.get(number)
             c = {**i, "key": self.tr.key(i), "blocked_by": self.tr.blockers(i)}
-            return c if Run(self.cfg, number)["status"] or self.refine(c, mode, record=not dry) else None
+            if Run(self.cfg, number)["status"]:
+                return c  # resuming: checked when it started
+            why = self.tr.untrusted(i)
+            if why:
+                self._not_taken(c, why, dry)
+                return None
+            return c if self.refine(c, mode, record=not dry) else None
+        self._screen(dry)
         for c in self.candidates():
             if not c["unmet"] and self.refine(c, mode, record=not dry):
                 return c
@@ -1043,6 +1079,7 @@ class Loop:
         if dry:
             log(allowlist.render(self.cfg))
             log(agentenv.stripped_line(self.cfg, self.environ))
+            log(f"trust: {trust.line(self.cfg)}")
         elif self._refused():
             return 2
         done = 0
@@ -1135,6 +1172,7 @@ class Loop:
         This process prepares what the children would race on: the kb index (they only read it) and the
         worktrees (git config writes). Returns (exit code, tickets started)."""
         c = self.cfg
+        self._screen()
         cands = self.candidates()
         locked = {x["number"]: h for x in cands for h in [parallel.holder(Run(c, x["number"]).dir / "lock")] if h}
         sel = parallel.select(cands, n, locked, ready=self.refine)
@@ -1177,8 +1215,9 @@ class Loop:
         return max(parallel.worst(res), 2 if failed else 0), len(sel["picked"])
 
 
-def undone_reason(labels, names, done, unmet, run_status, refine_reasons):
-    """Why an in-scope ticket was not done when a scoped run stops; None when it is done. names = tracker.labels."""
+def undone_reason(labels, names, done, unmet, run_status, refine_reasons, untrusted=None):
+    """Why an in-scope ticket was not done when a scoped run stops; None when it is done. names = tracker.labels;
+    untrusted = the trust.py reason of a ready ticket."""
     if done:
         return None
     if run_status in FOLLOWING:
@@ -1194,6 +1233,8 @@ def undone_reason(labels, names, done, unmet, run_status, refine_reasons):
             return f"labelled {names[k]}"
     if names["ready"] not in labels:
         return f"not labelled {names['ready']}"
+    if untrusted:
+        return untrusted
     if unmet:
         return "blocked by " + ", ".join(f"#{u}" for u in unmet)
     if refine_reasons:

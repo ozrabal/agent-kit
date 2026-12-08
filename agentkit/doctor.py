@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, kb, retro, scope, tdd
+from . import agentenv, allowlist, hooks, kb, retro, scope, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -207,6 +207,12 @@ def check_secrets(ctx):
     return [info("secrets", note)]
 
 
+def check_trust(ctx):
+    """Who may hand the loop a ticket (trust.py): a warning when anyone may, or when nobody may."""
+    note, bad = trust.line(ctx.cfg), trust.problem(ctx.cfg)
+    return [warning("trust", f"{note}: {bad}") if bad else info("trust", note)]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -221,8 +227,8 @@ def check_retro(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
-          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_knowledge_base, check_hooks,
-          check_hook_errors, check_guard, check_retro]
+          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust,
+          check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_retro]
 
 
 class Ctx:
