@@ -248,6 +248,28 @@ class LoopRefine(unittest.TestCase):
         self.assertFalse((Run(self.cfg, 160).dir / "cost.jsonl").exists())
         self.assertTrue(Run(self.cfg, 160)["refine"]["ok"])
 
+    def test_a_ticket_at_its_cap_in_refine_is_not_taken_and_needs_a_human(self):
+        run = Run(self.cfg, 158)
+        run.dir.mkdir(parents=True, exist_ok=True)
+        run.cost_log.write_text('{"ts": 1, "step": "refine", "usd": 20.0}\n')
+        self.assertEqual(self.loop("auto").pick()["number"], 160)  # no traceback: the next ticket is taken
+        self.assertEqual(self.claude.calls, [])
+        self.assertIn(("label", 158, "ready", "needs_human"), self.tr.writes)
+        [(_, n, body)] = [w for w in self.tr.writes if w[0] == "comment"]
+        self.assertEqual(n, 158)
+        self.assertIn("spend cap reached: $20.00 spent of budget_usd.ticket_max $20.00", body)
+        self.assertEqual(Run(self.cfg, 158)["cap"]["step"], "refine")
+
+    def test_the_run_cap_in_refine_leaves_the_ticket_as_it_is(self):
+        self.cfg["budget_usd"]["run_max"] = 1
+        run = Run(self.cfg, 160)
+        run.dir.mkdir(parents=True, exist_ok=True)
+        run.cost_log.write_text('{"ts": 1, "step": "implement", "usd": 1.0}\n')
+        lp = self.loop("auto")
+        lp.run_start = 0
+        self.assertEqual(lp.pick()["number"], 160)  # passes the script check: no call needed
+        self.assertEqual((self.claude.calls, self.tr.writes), ([], []))
+
     def test_auto_proposes_once_comments_and_relabels(self):
         self.cfg["workspace"]["env"] = {"DB_URL": "${NOPE_42}"}  # refine never builds the gate env
         self.assertEqual(self.loop("auto").pick()["number"], 160)

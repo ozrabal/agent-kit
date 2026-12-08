@@ -138,7 +138,8 @@ def main(argv=None):
     if a.cmd == "report":
         from . import report
         rep = report.collect(config.runs_dir(cfg), since=a.since)
-        footer = report.retro_line(config.runs_dir(cfg))
+        caps = report.caps_line(rep, cfg) if rep["rows"] else ""
+        footer = "\n".join(x for x in (caps, report.retro_line(config.runs_dir(cfg))) if x)
         print(json.dumps(rep, indent=2) if a.json else report.render(rep) + (f"\n\n{footer}" if footer else ""))
         return 0
 
@@ -159,8 +160,8 @@ def main(argv=None):
         ws = state.get("ws")
         hook_rows = hooks.rows_for(hooks.read_rows(cfg), state, step=a.step)
         plans = [rv["plan"] for rv in state.get("reviews") or [] if rv.get("plan")]
-        from .report import run_lines
-        notes = [] if a.step else run_lines(state)
+        from .report import run_lines, spend_lines
+        notes = [] if a.step else (spend_lines(state, d / "cost.jsonl", cfg) if state else []) + run_lines(state)
         if not logs and not hook_rows and not plans and not notes:
             die(f"no Claude logs in {d}" + (f" for step {a.step}" if a.step else ""))
         for f in logs:

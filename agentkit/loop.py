@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, tdd, trust
+from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, spend, tdd, trust
 from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
 from .tracker import make
 from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
@@ -173,6 +173,8 @@ class Loop:
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
         self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
+        self.run_start = None  # unix ts the `agent-kit run` started (the parent's, in a parallel child): run_max
+        self.run_capped = False  # budget_usd.run_max was hit in this process: follow_up ends its pass
         self._told = set()  # (number, reason) already logged by _not_taken
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
@@ -310,8 +312,8 @@ class Loop:
                 if held:
                     note = f"locked by pid {held['pid']} since {time.strftime('%H:%M', time.localtime(held['ts']))}" \
                            + (f"; {note}" if note else "")
-                lines.append(f"RUN     #{r['number']} {r['key']} status={r['status']} "
-                             f"pr={r['pr'] or '-'} cost=${usd:.2f}" + (f" | {note}" if note else ""))
+                lines.append(f"RUN     #{r['number']} {r['key']} status={r['status']} pr={r['pr'] or '-'} "
+                             f"cost={spend.against_cap(r.s, r.cost_log, self.cfg, usd)}" + (f" | {note}" if note else ""))
         return lines
 
     def pick(self, number=None, dry=False):
@@ -367,8 +369,24 @@ class Loop:
             log(f"refine: {key} skipped: a proposal for this body is already posted; edit the issue, "
                 f"or `agent-kit refine --apply {n}`")
         else:
-            self._propose(run, issue, key, chk, row)
+            try:
+                self._propose(run, issue, key, chk, row)
+            except spend.CapReached as e:
+                self._capped_in_refine(issue, key, e)
         return False
+
+    def _capped_in_refine(self, issue, key, e):
+        """No proposal left in the caps. ticket_max: the ticket goes ready -> needs_human with a comment (only you
+        move it on); run_max: it is left as it is, and the run stops at the top of its next pass."""
+        if e.stop["cap"] == "run_max":
+            self.run_capped = True
+            log(f"refine: {key}: {e}; not taken, left as it is")
+            return
+        t = self.cfg["tracker"]["labels"]
+        self.tr.set_status(issue["number"], "ready", "needs_human")
+        self.tr.issue_comment(issue["number"], f"Not taken as a ticket: {e} (in refine). Raise the cap or refine the "
+                                               f"ticket yourself, then set `{t['ready']}` again.\n\n{followup.MARKER}")
+        log(f"refine: {key}: {e}; labelled {t['needs_human']}")
 
     def _propose(self, run, issue, key, chk, row):
         """Post one proposal for this body version (or adopt the kit's comment that already holds it) and swap
@@ -385,10 +403,9 @@ class Loop:
             rf = c["refine"]
             text = prompt("refine", key=key, title=issue["title"], body=issue.get("body") or "",
                           reasons="; ".join(chk["reasons"]), context=self._context(issue, key))
-            prop, _ = self.claude(text, cwd=str(self.root), step="refine", model=c["models"]["refine"],
-                                  schema=refine.SCHEMA, lean=True, system=prompt("refine-system", max_criteria=rf["max_criteria"]),
-                                  tools="", budget=c["budget_usd"]["refine"], timeout=c["loop"]["timeout_seconds"],
-                                  cost_log=run.cost_log, env=agentenv.agent_env(c, self.environ))
+            prop, _ = self._llm(run, text, cwd=str(self.root), step="refine", budget_key="refine", model=c["models"]["refine"],
+                                schema=refine.SCHEMA, lean=True, system=prompt("refine-system", max_criteria=rf["max_criteria"]),
+                                tools="", timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
             self.tr.issue_comment(n, refine.render_comment(prop, chk, bh, n))
             row["source"] = "llm"
             log(f"refine: {key}: proposal posted ({len(prop['criteria'])} criteria, {len(prop['split'])} split, "
@@ -560,6 +577,31 @@ class Loop:
             sh(["git", "add", "-A"], cwd=ws)
             sh(["git", "commit", "-q", "-m", msg], cwd=ws)
 
+    def _llm(self, run, text, *, step, budget_key, **kw):
+        """Every LLM call of the loop: the step budget lowered to what budget_usd.ticket_max and run_max leave, limits.max_turns,
+        the ticket's cost log. Raises spend.CapReached (no call) when a cap leaves nothing."""
+        c = self.cfg
+        b = c["budget_usd"]
+        counted = b["run_max"] is not None and self.run_start is not None  # address/refine commands: no run
+        got = spend.allowance(b[budget_key], spend.ticket_spent(run.cost_log, spend.override_baseline(run.s)["since"]), b["ticket_max"],
+                              spend.run_spent(runs_dir(c), self.run_start) if counted else 0.0,
+                              b["run_max"] if counted else None)
+        if got["stop"]:
+            run.set(cap=_stamped({**got["stop"], "step": step}))
+            log(f"{run['key'] or '#' + str(run['number'])}: {step}: {spend.cap_text(got['stop'])}; no call")
+            raise spend.CapReached(got["stop"])
+        if got["budget"] < c["budget_usd"][budget_key]:
+            log(f"spend: {step} budget lowered to ${got['budget']:.2f} (budget_usd.{budget_key} "
+                f"${c['budget_usd'][budget_key]:.2f}): that is what the caps leave")
+        return self.claude(text, step=step, budget=got["budget"], max_turns=spend.turns(c, step),
+                           cost_log=run.cost_log, **kw)
+
+    def _summarizer(self, run):
+        """kb.update's summary calls through _llm, so the caps count them (budget_usd.summarize)."""
+        def call(text, *, budget=None, cost_log=None, **kw):
+            return self._llm(run, text, budget_key="summarize", **kw)
+        return call
+
     def _gates(self, ws):
         gates.autofix(self.cfg, ws)
         rep = gates.run(self.cfg, ws)
@@ -569,12 +611,11 @@ class Loop:
     def _impl(self, run, ws, text, step, resume=None, model=None, schema=IMPL_SCHEMA, budget=None):
         c = self.cfg
         with hooks.watch(c, ws, step):  # print the session's hook calls live
-            res, sid = self.claude(
-                text, cwd=ws, step=step, model=model or c["models"]["implement"], effort=c["effort"]["implement"],
+            res, sid = self._llm(
+                run, text, cwd=ws, step=step, budget_key=budget or ("fix" if resume else "implement"),
+                model=model or c["models"]["implement"], effort=c["effort"]["implement"],
                 schema=schema, tools=c["implement"]["tools"], permission_mode=c["implement"]["permission_mode"],
-                allow=allowlist.rules(c), resume=resume,
-                budget=c["budget_usd"][budget or ("fix" if resume else "implement")],
-                persist=True, timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log,
+                allow=allowlist.rules(c), resume=resume, persist=True, timeout=c["loop"]["timeout_seconds"],
                 stream_log=run.dir / f"{step.replace(':', '-')}.log", env=agentenv.session_env(c, self.environ))
         sessions = (run["sessions"] or []) + [{"step": step.replace(":", "-"), "id": sid or resume}]
         run.set(session=sid or resume, sessions=sessions, impl=res)  # sessions: to match hook log rows
@@ -603,11 +644,11 @@ class Loop:
                       conventions=kb.review_rules(c, ws, changed), base=self.upstream, stat=stat,
                       diff=clip(diff, c["review"]["diff_chars"]) + (
                           "\n(diff truncated: Read the remaining files listed in the stat)" if len(diff) > c["review"]["diff_chars"] else ""))
-        res, _ = self.claude(text, cwd=ws, step="review", model=plan["model"], effort=c["effort"]["review"],
-                            schema=REVIEW_SCHEMA, lean=True, system=review_system(c), tools=c["review"]["tools"],
-                            budget=c["budget_usd"]["review"], timeout=c["loop"]["timeout_seconds"],
-                            cost_log=run.cost_log, stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
-                            env=agentenv.agent_env(c, self.environ))
+        res, _ = self._llm(run, text, cwd=ws, step="review", budget_key="review", model=plan["model"],
+                           effort=c["effort"]["review"], schema=REVIEW_SCHEMA, lean=True, system=review_system(c),
+                           tools=c["review"]["tools"], timeout=c["loop"]["timeout_seconds"],
+                           stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
+                           env=agentenv.agent_env(c, self.environ))
         block = [f for f in res["findings"] if f["severity"] in c["review"]["block_on"]]
         unmet = [x for x in res["criteria"] if not x["met"]]
         res = _stamped({**res, "pass": not block and not unmet, "plan": plan})
@@ -753,8 +794,12 @@ class Loop:
                               f"answer-fresh:{rnd}", schema=schema)
 
     def _fix(self, run, ws, text, step, rnd, last, kind):
-        """A resumed fix round; the last allowed one (rnd == last) may use models.escalate."""
+        """A resumed fix round; the last allowed one (rnd == last) may use models.escalate, once per ticket."""
         model = fix_model(self.cfg, rnd, last)
+        since = spend.override_baseline(run.s)["since"] or 0
+        if model != self.cfg["models"]["implement"] and any((e.get("ts") or 0) >= since for e in run["escalations"] or []):
+            log(f"escalate: {step} stays on {self.cfg['models']['implement']} (this ticket escalated once already)")
+            model = self.cfg["models"]["implement"]
         if model != self.cfg["models"]["implement"]:
             esc = _stamped({"step": step, "round": rnd, "model": model,
                             "reason": f"last {kind} round ({rnd} of {last})"})
@@ -778,21 +823,33 @@ class Loop:
             run.set(reviews=(run["reviews"] or [])[:-1] + [rv])
 
     def _gate_rounds(self, run, ws, key):
-        """Gates, then up to loop.max_fix_rounds resumed fix rounds while they fail. Returns the last report."""
+        """Gates, then resumed fix rounds while they fail: up to loop.max_fix_rounds in this pass and what is left of
+        loop.max_fix_rounds_ticket (state.json fix_rounds counts every pass). Returns the last report."""
         c = self.cfg
         rep = self._gates(ws)
         fix_round = 0
+        last = min(c["loop"]["max_fix_rounds"], self._fix_rounds_left(run))
         _keep_gate_failure(run, rep, fix_round)
-        while not rep["ok"] and fix_round < c["loop"]["max_fix_rounds"]:
+        while not rep["ok"] and fix_round < last:
             fix_round += 1
             run.set(fix_rounds=(run["fix_rounds"] or 0) + 1)
             details = gates.render({"results": [r for r in rep["results"] if not r["ok"]]})
             self._fix(run, ws, prompt("fix", key=key, reason="These gates fail:", details=details),
-                      f"fix-gates:{fix_round}", fix_round, c["loop"]["max_fix_rounds"], "gate-fix")
+                      f"fix-gates:{fix_round}", fix_round, last, "gate-fix")
             rep = self._gates(ws)
             _keep_gate_failure(run, rep, fix_round)
         run.set(gates=rep)
         return rep
+
+    def _fix_rounds_left(self, run):
+        """Gate-fix rounds left of loop.max_fix_rounds_ticket (counted from your last `agent-kit address` override)."""
+        return spend.fix_rounds_left(run.s, self.cfg["loop"]["max_fix_rounds_ticket"])
+
+    def _fix_rounds_note(self, run):
+        """Added to a "gates still failing" reason when the ticket's gate-fix rounds are used up; else ""."""
+        if self._fix_rounds_left(run):
+            return ""
+        return f"; this ticket's gate-fix rounds are used up (loop.max_fix_rounds_ticket: {self.cfg['loop']['max_fix_rounds_ticket']})"
 
     def _quality_rounds(self, run, ws, issue):
         c, key = self.cfg, issue["key"]
@@ -804,7 +861,8 @@ class Loop:
                 return failure
             rep = self._gate_rounds(run, ws, key)
             if not rep["ok"]:
-                return {"reason": "gates still failing after fix rounds", "details": gates.render(rep)}
+                return {"reason": "gates still failing after fix rounds" + self._fix_rounds_note(run),
+                        "details": gates.render(rep)}
             failure = self._changes_protected(run, ws, issue)
             if failure:
                 return failure
@@ -837,7 +895,7 @@ class Loop:
             for rv in reviews:
                 items += [(x["kind"], x["text"], key) for x in rv.get("lessons", [])]
             added = kb.add_lessons(c, ws, items)
-            kb.update(c, ws, cost_log=run.cost_log)
+            kb.update(c, ws, cost_log=run.cost_log, claude=self._summarizer(run))
             self._commit(ws, f"{key}: update knowledge base")
             log(f"kb: ticket note written, {added} lessons added")
         with self._git_lock():
@@ -856,7 +914,7 @@ class Loop:
         cost = llm.cost_summary(run.cost_log) or {}
         log(f"{key}: {'DRAFT PR (needs you)' if failure else 'PR ready for review'}: {url}")
         log("cost: " + ", ".join(f"{k} ${v['usd']:.2f}/{v['calls']}x" for k, v in cost.items())
-            + f" | total ${sum(v['usd'] for v in cost.values()):.2f}")
+            + f" | total {spend.against_cap(run.s, run.cost_log, c, sum(v['usd'] for v in cost.values()))}")
         return not failure
 
     def _pr_body(self, issue, impl, run, failure):
@@ -951,6 +1009,8 @@ class Loop:
         is recorded and logged, and the others are still polled. True when a PR was merged (merge.policy auto)."""
         merged = False
         for r in all_runs(self.cfg):
+            if self.run_capped:  # budget_usd.run_max: the others wait for the next run
+                break
             if r["status"] in FOLLOWING:
                 merged = self._address_safely(r) == "merged" or merged
         return merged
@@ -967,19 +1027,30 @@ class Loop:
     def _address_unlocked(self, r):
         try:
             return "merged" if self.address(r) else True
+        except spend.CapReached as e:
+            self._poll(r, error=str(e))
+            self.run_capped = self.run_capped or e.stop["cap"] == "run_max"
+            if not (e.stop["cap"] == "run_max" and r["status"] == "pr_open"):  # run_max before a fix: next run polls it
+                self._needs_human_or_mark(r, str(e))  # ticket_max, or inside a fix: a retry would hit the cap again
+            return False
         except (RuntimeError, llm.LLMError) as e:
             err = str(e)[:500]
             self._poll(r, error=err)
             if str(r["status"]).startswith(FIXING_REVIEW):  # stopped inside a fix: don't leave the guard on
-                try:
-                    self._needs_human(r, f"follow-up failed: {err[:300]}")
-                except RuntimeError:
-                    r.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": err[:300]})
+                self._needs_human_or_mark(r, f"follow-up failed: {err[:300]}")
             return False
+
+    def _needs_human_or_mark(self, r, reason):
+        """_needs_human; when the tracker fails too, at least status needs_human (polls skip it, the guard is off)."""
+        try:
+            self._needs_human(r, reason)
+        except RuntimeError:
+            r.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": reason[:300]})
 
     def address_now(self, number):
         """`agent-kit address <n>`: one pass now. On a needs_human run it is your override: label back to
-        in-progress, round limits reset, status pr_open. Returns an exit code."""
+        in-progress, round limits reset, status pr_open; ticket_max, max_fix_rounds_ticket and the one escalation
+        count again from now (spend.override_baseline). Returns an exit code."""
         if self._refused():
             return 2
         r = Run(self.cfg, number)
@@ -989,8 +1060,9 @@ class Loop:
         if r["status"] == "needs_human":
             self.tr.set_status(number, "needs_human", "wip")
             over = {"ts": int(time.time()), "was": "needs_human", "ci_rounds": r["ci_rounds"],
-                    "comment_rounds": r["comment_rounds"]}
-            r.set(status="pr_open", ci_rounds=0, comment_rounds=0, overrides=(r["overrides"] or []) + [over],
+                    "comment_rounds": r["comment_rounds"], "fix_rounds": r["fix_rounds"] or 0,  # fresh allowance
+                    "was_cap": r["cap"]}
+            r.set(status="pr_open", ci_rounds=0, comment_rounds=0, cap=None, overrides=(r["overrides"] or []) + [over],
                   handled_ci=(r["handled_ci"] or [])[:-1])  # the last failure may be retried
             log(f"{r['key']}: needs_human overridden by you: round limits reset for this pass")
         res = self._address_safely(r)
@@ -1020,10 +1092,9 @@ class Loop:
         (and to the PR only when pr.post_replies). A comment the call leaves out counts as ignore."""
         c = self.cfg
         text = prompt("triage", key=run["key"], title=run["title"], comments="\n\n".join(map(followup.render, new)))
-        res, _ = self.claude(text, cwd=run["ws"], step="triage", model=c["models"]["triage"], schema=TRIAGE_SCHEMA,
-                             lean=True, system=prompt("triage-system"), tools="", budget=c["budget_usd"]["triage"],
-                             timeout=c["loop"]["timeout_seconds"], cost_log=run.cost_log,
-                             env=agentenv.agent_env(c, self.environ))
+        res, _ = self._llm(run, text, cwd=run["ws"], step="triage", budget_key="triage", model=c["models"]["triage"],
+                           schema=TRIAGE_SCHEMA, lean=True, system=prompt("triage-system"), tools="",
+                           timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
         ts = int(time.time())
         got = {d["id"]: d for d in res["comments"]}
         rows = [{**got.get(x["id"], {"id": x["id"], "action": "ignore", "reason": "no decision from triage",
@@ -1094,7 +1165,8 @@ class Loop:
         run.set(status="pr_open", follow_ups=(run["follow_ups"] or []) + [row])
         log(f"{key}: {step}: {row['result']}" + (f" {row['commit']}" if row.get("commit") else ""))
         if row["result"] == "gates failing":
-            self._needs_human(run, f"gates still failing after {step} and its gate fix rounds", gates.render(rep))
+            self._needs_human(run, f"gates still failing after {step} and its gate fix rounds{self._fix_rounds_note(run)}",
+                              gates.render(rep))
         elif found:
             self._needs_human(run, f"{step} {protect.ISSUE}; nothing was pushed", _findings_md(found, []))
         elif row["result"] == "no changes":
@@ -1125,12 +1197,16 @@ class Loop:
             log(agentenv.stripped_line(self.cfg, self.environ))
             log(f"trust: {trust.line(self.cfg)}")
             log(f"protected: {protect.line(self.cfg, protect.tracked_files(self.cfg, self.root))}")
+            log(f"spend: {spend.line(self.cfg)}")
         elif self._refused():
             return 2
+        self.run_start = int(os.environ.get(spend.RUN_START_ENV) or time.time())
         done = 0
         if self.scope and not ticket:
             log(f"scope: {self.scope_spec}")
         while True:
+            if not dry and self._run_capped():
+                return 2
             if not os.environ.get(parallel.CHILD_ENV):  # a parallel child: the parent reconciled
                 self.reconcile()
                 if not dry and not ticket:
@@ -1161,6 +1237,8 @@ class Loop:
                 code, count = self._batch(n)
                 if not count and self._scope_wait(wait, ticket, dry):
                     continue
+                if not count and self._run_capped():
+                    return 2
                 if not count:
                     self._stopped("nothing unblocked to do.")
                     return 0
@@ -1171,6 +1249,8 @@ class Loop:
             issue = self.pick(ticket, dry=dry)
             if not issue and self._scope_wait(wait, ticket, dry):
                 continue
+            if not issue and not dry and self._run_capped():
+                return 2
             if not issue:
                 self._stopped("nothing unblocked to do.")
                 return 0
@@ -1180,6 +1260,20 @@ class Loop:
             done += 1
             if dry or ticket or not ok:
                 return 0 if ok else 2
+
+    def _run_capped(self):
+        """budget_usd.run_max reached: log it and the status; the run stops (no pick, poll or merge)."""
+        most = self.cfg["budget_usd"]["run_max"]
+        if most is None:
+            return False
+        stop = spend.allowance(0, 0.0, None, spend.run_spent(runs_dir(self.cfg), self.run_start), most)["stop"]
+        if stop:
+            self._stopped(f"run stopped: {spend.cap_text(stop)} (since this run started); raise it or run again")
+        return bool(stop)
+
+    def _child_env(self):
+        """What a parallel child needs from this run: its start, so run_max counts the whole run."""
+        return {spend.RUN_START_ENV: str(self.run_start)}
 
     def _scoped(self, ticket, dry):
         """A scope applies: set, and not a --ticket or --dry-run call."""
@@ -1249,7 +1343,8 @@ class Loop:
             run.set(key=issues[num]["key"], title=issues[num]["title"], status="queued", parallel=row)
             started.append(num)
         try:
-            res = parallel.run_children({num: self.child_cmd(num) for num in started}, cwd=str(self.root))
+            res = parallel.run_children({num: self.child_cmd(num) for num in started}, cwd=str(self.root),
+                                        env=self._child_env())
         except KeyboardInterrupt:
             log("parallel: interrupted; the children were stopped (`agent-kit run --ticket N` resumes one)")
             raise

@@ -19,7 +19,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import llm
+from . import llm, spend
 from .agentenv import agent_env
 from .util import clip, log, one_line, out
 
@@ -407,23 +407,27 @@ def _similar(old, new):
             and abs(old.get("lines", 0) - new["lines"]) <= max(10, 0.3 * old.get("lines", 0)))
 
 
-def _llm_summaries(cfg, cwd, todo, cost_log):
-    k, done, batch, size = cfg["kb"], {}, [], 0
+def _llm_summaries(cfg, cwd, todo, cost_log, claude=None):
+    """claude: the loop's capped call (Loop._llm for the ticket), else llm.claude. A spend cap ends the batches."""
+    k, done, batch, size, capped = cfg["kb"], {}, [], 0, False
 
     def flush():
-        nonlocal batch, size
-        if not batch:
+        nonlocal batch, size, capped
+        if not batch or capped:
             return
         prompt = "Summarize each file below. Return one item per file, same paths.\n\n" + "\n\n".join(batch)
         try:
-            res, _ = llm.claude(prompt, cwd=cwd, step="summarize", model=cfg["models"]["summarize"],
-                                effort=cfg["effort"]["summarize"], schema=SUM_SCHEMA, lean=True,
-                                system=SUM_SYSTEM, tools="", budget=cfg["budget_usd"]["summarize"],
-                                cost_log=cost_log, env=agent_env(cfg))
+            res, _ = (claude or llm.claude)(prompt, cwd=cwd, step="summarize", model=cfg["models"]["summarize"],
+                                            effort=cfg["effort"]["summarize"], schema=SUM_SCHEMA, lean=True,
+                                            system=SUM_SYSTEM, tools="", budget=cfg["budget_usd"]["summarize"],
+                                            cost_log=cost_log, env=agent_env(cfg))
             for it in res.get("items", []):
                 done[it["path"]] = it["summary"].strip()
         except llm.LLMError as e:
             log(f"summary batch failed, continuing: {e}")
+        except spend.CapReached as e:
+            capped = True
+            log(f"kb: summaries stopped: {e}; the rest stay without one")
         batch, size = [], 0
 
     for row, text in todo:
@@ -437,7 +441,7 @@ def _llm_summaries(cfg, cwd, todo, cost_log):
     return done
 
 
-def update(cfg, cwd, full=False, use_llm=True, cost_log=None):
+def update(cfg, cwd, full=False, use_llm=True, cost_log=None, claude=None):
     d = kdir(cfg, cwd)
     ensure_seeds(cfg, cwd)
     old = {} if full else _load_rows(d)
@@ -470,7 +474,7 @@ def update(cfg, cwd, full=False, use_llm=True, cost_log=None):
     n_llm = 0
     if todo and use_llm and cfg["kb"]["llm_summaries"]:
         log(f"kb: summarizing {len(todo)} files without a header comment")
-        got = _llm_summaries(cfg, cwd, todo, cost_log)
+        got = _llm_summaries(cfg, cwd, todo, cost_log, claude)
         for row, _ in todo:
             if row["path"] in got:
                 row.update(summary=got[row["path"]], src="llm")

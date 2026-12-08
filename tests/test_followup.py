@@ -241,6 +241,68 @@ class Follow(unittest.TestCase):
         lp.address(Run(c, 7), **kw)
         return Run(c, 7)
 
+    def test_a_ticket_at_its_spend_cap_needs_a_human_instead_of_a_call(self):
+        cfg, r = self.start()
+        with open(r.cost_log, "a") as f:
+            f.write(json.dumps({"ts": 1, "step": "implement", "usd": 20.0}) + "\n")
+        self.tr.comments = [c(1)]
+        lp = Loop(cfg, claude=self.claude, tracker=self.tr)
+        lp._address_safely(Run(cfg, 7))
+        r = Run(cfg, 7)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(r["status"], "needs_human")
+        self.assertEqual(r["needs_human"]["reason"], "spend cap reached: $20.00 spent of budget_usd.ticket_max $20.00")
+        self.assertIn("spend cap reached: $20.00 spent of budget_usd.ticket_max $20.00", self.tr.posted[-1][2])
+        self.assertIn((7, None, "needs_human"), self.tr.labels)
+        polls = r["poll_count"]
+        lp.follow_up()  # needs_human: not polled again
+        self.assertEqual(Run(cfg, 7)["poll_count"], polls)
+
+    def test_the_run_cap_ends_the_poll_pass_and_leaves_the_pr_open(self):
+        cfg, r = self.start()
+        cfg["budget_usd"]["run_max"] = 1
+        Run(cfg, 8).set(**{**r.s, "number": 8, "key": "#8", "pr": "https://github.com/o/r/pull/6"})
+        with open(r.cost_log, "a") as f:
+            f.write(json.dumps({"ts": 1, "step": "implement", "usd": 1.0}) + "\n")
+        self.tr.comments = [c(1)]
+        lp = Loop(cfg, claude=self.claude, tracker=self.tr)
+        lp.run_start = 0
+        lp.follow_up()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.tr.seen, ["https://github.com/o/r/pull/5"])  # #8 is not polled in this pass
+        r = Run(cfg, 7)
+        self.assertEqual(r["status"], "pr_open")  # polled again by the next run
+        self.assertIn("budget_usd.run_max", r["polls"][-1]["error"])
+        self.assertEqual(self.tr.posted, [])
+
+    def test_a_cap_that_cannot_be_reported_still_leaves_needs_human(self):
+        cfg, r = self.start()
+        with open(r.cost_log, "a") as f:
+            f.write(json.dumps({"ts": 1, "step": "implement", "usd": 20.0}) + "\n")
+        self.tr.comments = [c(1)]
+
+        def down(*a):
+            raise RuntimeError("gh: HTTP 502")
+        self.tr.set_status = down
+        Loop(cfg, claude=self.claude, tracker=self.tr)._address_safely(Run(cfg, 7))
+        self.assertEqual(Run(cfg, 7)["status"], "needs_human")
+
+    def test_your_override_gives_the_ticket_a_fresh_allowance(self):
+        cfg, r = self.start(status="needs_human", fix_rounds=6, escalations=[{"ts": 1, "step": "fix-gates:2"}],
+                            cap={"cap": "ticket_max", "spent": 20.0, "max": 20, "step": "triage", "ts": 1})
+        with open(r.cost_log, "a") as f:
+            f.write(json.dumps({"ts": 1, "step": "implement", "usd": 20.0}) + "\n")
+        self.tr.comments = [c(1)]
+        self.triage((1, "reply", "question", "Because y."))
+        lp = Loop(cfg, claude=self.claude, tracker=self.tr)
+        self.assertEqual(lp.address_now(7), 0)
+        self.assertEqual([x["step"] for x in self.calls], ["triage"])  # not capped: spend counts from the override
+        r = Run(cfg, 7)
+        self.assertEqual(r["overrides"][-1]["fix_rounds"], 6)
+        self.assertIsNone(r["cap"])  # log and report no longer show it as capped
+        self.assertEqual(r["overrides"][-1]["was_cap"]["step"], "triage")
+        self.assertEqual(lp._fix_rounds_note(r), "")  # rounds count from the override too
+
     def test_nothing_new_makes_no_llm_call(self):
         self.tr.comments = [c(1, body="old", kind="issue")]
         self.tr.checks = {"sha": "abc1234", "checks": [{"name": "test", "bucket": "pass"}], "failed_runs": []}

@@ -158,6 +158,12 @@ class Children(unittest.TestCase):
                               cwd=".", emit=lines.append)
         self.assertEqual(lines, ["[agent-kit #1] 1"])
 
+    def test_extra_env_reaches_the_child(self):
+        lines = []
+        parallel.run_children({1: [sys.executable, "-c", "import os; print(os.environ.get('AGENT_KIT_RUN_START'))"]},
+                              cwd=".", emit=lines.append, env={"AGENT_KIT_RUN_START": "1700000000"})
+        self.assertEqual(lines, ["[agent-kit #1] 1700000000"])
+
     def test_worst_exit(self):
         self.assertEqual(parallel.worst({1: {"exit": 0}, 2: {"exit": 2}, 3: {"exit": 130}}), 130)
         self.assertEqual(parallel.worst({}), 0)
@@ -318,7 +324,7 @@ class TicketLock(RepoCase):
         self.addCleanup(parallel.release, Run(self.cfg, 156).dir / "lock")
         lines = Loop(self.cfg, claude=self.claude, tracker=self.tr).status_lines()
         self.assertEqual(lines[:3], ["READY   #153 Ticket 153", "BLOCKED #154 Ticket 154 waits on #153", "READY   #156 Ticket 156"])
-        self.assertRegex(lines[3], rf"^RUN     #156 #156 status=implementing pr=- cost=\$0.00 \| locked by pid {os.getpid()} since \d\d:\d\d$")
+        self.assertRegex(lines[3], rf"^RUN     #156 #156 status=implementing pr=- cost=\$0.00/\$20.00 \| locked by pid {os.getpid()} since \d\d:\d\d$")
 
     def test_status_shows_the_batch(self):
         Run(self.cfg, 153).set(key="#153", status="implementing", parallel={"batch": [153, 156], "slots": 2, "left": []})
