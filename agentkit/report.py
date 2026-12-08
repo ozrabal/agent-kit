@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
+from . import spend
 from .followup import poll_text
 from .llm import step_kind
 from .config import RETRO_LOG
@@ -16,7 +17,7 @@ FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 MONEY = ("usd", "review_usd", "triage_usd", "refine_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL,
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -76,7 +77,7 @@ def newer(rows, since):
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
                  "overrides")  # state.json lists whose entries carry a ts
-STAMPED_LAST = ("failure", "needs_human", "refine", "refine_apply", "parallel")  # one dict with a ts, the last recorded
+STAMPED_LAST = ("failure", "needs_human", "refine", "refine_apply", "parallel", "cap")  # one dict with a ts, the last recorded
 
 
 def since_state(state, since):
@@ -109,7 +110,7 @@ def collect(runs_dir, since=None):
             "status": state.get("status") or "-", "usd": round(sum(c.get("usd") or 0 for c in calls), 4),
             "calls": len(calls), "fix_rounds": steps.count("fix-gates"), "review_rounds": steps.count("review"),
             "gates": _gates(state), "tdd": (state.get("tdd") or {}).get("status") or "-",
-            "escalated": len(state.get("escalations") or []),
+            "escalated": len(state.get("escalations") or []), "capped": 1 if state.get("cap") else 0,
         }
         row.update(review_counts(state, calls))
         row.update(follow_counts(state, calls))
@@ -122,7 +123,7 @@ def collect(runs_dir, since=None):
     return {"rows": rows, "total": total}
 
 
-COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("calls", "calls"), ("fix", "fix_rounds"),
+COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "capped"), ("calls", "calls"), ("fix", "fix_rounds"),
            ("review", "review_rounds"), ("escal", "escalated"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
            ("rv_cache_r", "review_cache_r"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
@@ -143,6 +144,30 @@ def retro_line(runs_dir):
             f"{sum(len(r.get('rules') or []) for r in rows)} rules and {sum(r.get('gotchas') or 0 for r in rows)} "
             f"gotchas proposed; last {when} ({last.get('mode')}: {len(last.get('rules') or [])} rules, "
             f"{last.get('gotchas') or 0} gotchas, {last.get('config') or 0} config)")
+
+
+def caps_line(rep, cfg):
+    """`agent-kit report` footer: the caps in effect, the costliest ticket and how many a cap stopped."""
+    b, rows, usd = cfg["budget_usd"], rep["rows"], spend.usd
+    top = max(rows, key=lambda r: r["usd"], default=None)
+    return (f"caps: ticket_max {usd(b['ticket_max'])}" + (f" (highest {top['key']} {usd(top['usd'])})" if top else "")
+            + f", run_max {usd(b['run_max'])}; {plural(int(rep['total'].get('capped') or 0), 'ticket')} stopped by a cap")
+
+
+def spend_lines(state, cost_log, cfg):
+    """`agent-kit log`: the ticket's spend against budget_usd.ticket_max and its gate-fix rounds against
+    loop.max_fix_rounds_ticket (both since your last override), and the cap it hit."""
+    most, base = cfg["budget_usd"]["ticket_max"], spend.override_baseline(state)
+    used = spend.ticket_spent(cost_log, base["since"])
+    head = (f"${used:.2f} of budget_usd.ticket_max {spend.usd(most)} ({round(100 * used / most)}%)" if most
+            else f"${used:.2f}, no budget_usd.ticket_max")
+    rounds = (state.get("fix_rounds") or 0) - base["fix_rounds"]
+    lines = ["## spend", f"{head}{' since your override' if base['since'] is not None else ''}; gate-fix rounds "
+                         f"{rounds} of loop.max_fix_rounds_ticket {cfg['loop']['max_fix_rounds_ticket']}"]
+    cap = state.get("cap")
+    if cap and cap.get("spent") is not None:
+        lines.append(f"{cap['step']}: {spend.cap_text(cap)}")
+    return lines
 
 
 def run_lines(state):

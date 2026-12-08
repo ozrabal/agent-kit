@@ -59,6 +59,7 @@ DEFAULTS = {
         "questions": {"enabled": False, "max_rounds": 2},
         "max_fix_rounds": 2, "max_review_rounds": 2, "timeout_seconds": 3600,
         "max_ci_rounds": 2, "max_comment_rounds": 2,  # per PR, after it is open (agent-kit address / run --wait)
+        "max_fix_rounds_ticket": 6,  # gate-fix rounds over all passes of a ticket (max_fix_rounds is per pass)
         # red/green: the branch's new tests must fail on the base; gate null = first gate named *test*
         "tdd": {"enabled": False, "gate": None,
                 "test_paths": ["tests/**", "**/*_test.*", "**/test_*.*", "**/*.test.*", "**/*.spec.*"]},
@@ -67,7 +68,12 @@ DEFAULTS = {
     "models": {"implement": "sonnet", "review": "opus", "review_light": "sonnet", "summarize": "haiku",
                "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet"},
     "effort": {"implement": None, "review": None, "summarize": "low", "retro": None},
-    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5},
+    # per call (--max-budget-usd); ticket_max: a ticket's total (cost.jsonl), run_max: one `agent-kit run`'s total
+    # (parallel children included); null = no cap. A call gets at most what is left; nothing left: needs_human
+    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5,
+                   "ticket_max": 20, "run_max": None},
+    # max_turns per step kind (implement, fix-gates, review, ...) or group (fix, answer): passed as --max-turns
+    "limits": {"max_turns": {}},
     # agent-kit retro: a group is "repeated" in >= min_runs runs; error_lines per failing gate; top items
     # per report section; max_chars of the report and known_chars of the known rules/gotchas sent to the one LLM call
     "retro": {"min_runs": 2, "error_lines": 3, "top": 10, "max_chars": 12000, "known_chars": 3000},

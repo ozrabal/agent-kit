@@ -138,12 +138,13 @@ def select(candidates, n, locked, ready):
     return {"picked": picked, "left": left}
 
 
-def run_children(cmds, cwd, emit=None):
+def run_children(cmds, cwd, emit=None, env=None):
     """Run {ticket: command} at the same time; print each output line as `[agent-kit #<ticket>] ...` as it comes.
     Waits for all. Returns {ticket: {"pid", "exit", "secs"}}. Ctrl-C reaches the children too (same process
-    group): they get up to 30s to stop, then they are killed, and KeyboardInterrupt goes on to the caller."""
+    group): they get up to 30s to stop, then they are killed, and KeyboardInterrupt goes on to the caller.
+    env: extra variables for the children (the parent run's start, for budget_usd.run_max)."""
     emit = emit or (lambda line: print(line, file=sys.stderr, flush=True))
-    env = {**os.environ, CHILD_ENV: "1", "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, **(env or {}), CHILD_ENV: "1", "PYTHONUNBUFFERED": "1"}
     say, res, threads, procs = threading.Lock(), {}, [], {}
 
     def pump(n, p, t0):

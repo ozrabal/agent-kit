@@ -24,33 +24,14 @@ class LLMError(RuntimeError):
 
 def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=None,
            append_system=None, tools=None, permission_mode=None, allow=None, effort=None,
-           budget=None, resume=None, persist=False, timeout=3600, cost_log=None, stream_log=None, env=None):
-    """env: the session's environment; None = os.environ without secrets (agentenv.agent_env, kit defaults)."""
+           budget=None, resume=None, persist=False, timeout=3600, cost_log=None, stream_log=None, env=None,
+           max_turns=None):
+    """env: the session's environment; None = os.environ without secrets (agentenv.agent_env, kit defaults).
+    max_turns: --max-turns when set (spend.turns)."""
     env = agent_env(None) if env is None else env
-    fmt = ["stream-json", "--verbose"] if stream_log else ["json"]
-    cmd = ["claude", "-p", "--output-format", *fmt, "--strict-mcp-config"]
-    if model:
-        cmd += ["--model", model]
-    if effort:
-        cmd += ["--effort", effort]
-    if lean:
-        cmd += ["--system-prompt", system or "You are a precise, terse assistant."]
-    elif append_system:
-        cmd += ["--append-system-prompt", append_system]
-    if tools is not None:
-        cmd += ["--tools", tools]
-    if permission_mode:
-        cmd += ["--permission-mode", permission_mode]
-    if schema:
-        cmd += ["--json-schema", json.dumps(schema)]
-    if budget:
-        cmd += ["--max-budget-usd", str(budget)]
-    if resume:
-        cmd += ["--resume", resume]
-    if not persist and not resume:
-        cmd += ["--no-session-persistence"]
-    if allow:
-        cmd += ["--allowedTools", *allow]  # variadic: keep last; prompt goes via stdin
+    cmd = command(model=model, schema=schema, lean=lean, system=system, append_system=append_system, tools=tools,
+                  permission_mode=permission_mode, allow=allow, effort=effort, budget=budget, resume=resume,
+                  persist=persist, stream=bool(stream_log), max_turns=max_turns)
 
     t0 = time.time()
     if stream_log:
@@ -87,6 +68,38 @@ def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=Non
     if schema and result is None:
         raise LLMError(f"{step}: no structured output returned")
     return result, d.get("session_id")
+
+
+def command(*, model=None, schema=None, lean=False, system=None, append_system=None, tools=None, permission_mode=None,
+            allow=None, effort=None, budget=None, resume=None, persist=False, stream=False, max_turns=None):
+    """The `claude -p` argv for a call (the prompt goes on stdin)."""
+    fmt = ["stream-json", "--verbose"] if stream else ["json"]
+    cmd = ["claude", "-p", "--output-format", *fmt, "--strict-mcp-config"]
+    if model:
+        cmd += ["--model", model]
+    if effort:
+        cmd += ["--effort", effort]
+    if lean:
+        cmd += ["--system-prompt", system or "You are a precise, terse assistant."]
+    elif append_system:
+        cmd += ["--append-system-prompt", append_system]
+    if tools is not None:
+        cmd += ["--tools", tools]
+    if permission_mode:
+        cmd += ["--permission-mode", permission_mode]
+    if schema:
+        cmd += ["--json-schema", json.dumps(schema)]
+    if budget:
+        cmd += ["--max-budget-usd", str(budget)]
+    if max_turns:
+        cmd += ["--max-turns", str(max_turns)]
+    if resume:
+        cmd += ["--resume", resume]
+    if not persist and not resume:
+        cmd += ["--no-session-persistence"]
+    if allow:
+        cmd += ["--allowedTools", *allow]  # variadic: keep last; prompt goes via stdin
+    return cmd
 
 
 def _stream(cmd, prompt, *, cwd, step, timeout, path, env=None):

@@ -62,7 +62,7 @@ are local.
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
 | autofix (formatters), then gates; failures compacted to the relevant lines | script |
 | protected-files check: a change to a protected path or gate file the ticket does not name fails the ticket (before the gates and before the review) | script |
-| fix gate failures, up to `loop.max_fix_rounds` (the last one on `models.escalate`, if set) | LLM, same session resumed |
+| fix gate failures, up to `loop.max_fix_rounds` per pass and `loop.max_fix_rounds_ticket` over the ticket (the last one on `models.escalate`, if set, once per ticket) | LLM, same session resumed |
 | commit | script |
 | red/green (`loop.tdd`, opt-in): the branch's new tests run on a base worktree, must fail there | script |
 | review plan: skip (docs only, or small and no acceptance criteria), light or full model | script |
@@ -73,6 +73,37 @@ are local.
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
 "Needs a human" section and stops. `agent-kit run --ticket N` resumes it.
+
+### Spend caps and turn limits
+
+Every LLM call of the loop gets its step budget (`budget_usd.<step>`, passed as `--max-budget-usd`),
+lowered to what the caps leave:
+
+- `budget_usd.ticket_max` (default 20, `null` = none): what one ticket may spend over its life (refine,
+  implement, fix, review, kb summaries, follow-up), summed from its `cost.jsonl`. With less than $0.01 left
+  the call is not made: in refine the ticket is labelled `needs-human` with an issue comment giving the
+  total and the cap; before the PR the ticket ends like any other failure (draft PR, "Needs a human" with
+  the total and the cap); after it, the PR gets a "Needs a human" comment and is no longer polled. kb
+  summaries stop at the cap and the files keep their script summary.
+- `budget_usd.run_max` (default `null`): what one `agent-kit run` may spend, summed from every ticket's
+  `cost.jsonl` since the run started (parallel children get the start in `AGENT_KIT_RUN_START`). Once
+  reached, the run stops at the top of its next pass (no pick, poll or merge) and exits 2; a poll pass
+  that hits it ends there, and a PR whose call it refused before any fix stays open for the next run (one
+  stopped inside a fix needs a human). Another agent-kit run in the same repo at the same time counts too.
+  `address` and `refine` have no run cap.
+- `loop.max_fix_rounds_ticket` (default 6): gate-fix rounds over every pass of a ticket (first pass, each
+  review round, each follow-up fix); `loop.max_fix_rounds` stays the limit per pass. `models.escalate` is
+  used at most once per ticket.
+- `limits.max_turns` (default `{}`): `--max-turns` per step kind (`implement`, `fix-gates`, `review`,
+  `triage`, `refine`, ...) or group (`fix` for every `fix-*`, `answer`), e.g. `{"implement": 60, "fix": 30}`.
+- `agent-kit address <n>` on a needs_human ticket is your override: spend, gate-fix rounds and the one
+  escalation count again from then (the cap hit is moved to the override row as `was_cap`).
+
+`--max-budget-usd` is checked by Claude Code between turns, so one call can go a little over; the next one
+is then refused. Shown in `run --dry-run` and `doctor` (`spend`, a warning when a cap cuts implement or one
+ticket can end the run), the run log (`spend: ... budget lowered`, `spend cap reached`), `state.json`
+(`cap`, `fix_rounds`), `agent-kit log <n>` (`## spend`), `agent-kit status` (`cost=$x/$cap`, or what counts since your override) and
+`agent-kit report` (`capped` column and a `caps:` footer).
 
 ## Scope: only some tickets (`--keys`, `loop.scope`)
 
@@ -289,6 +320,8 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
   review and fix rounds spent on a wrong guess.
 - `loop.parallel` adds no LLM calls; it runs the same calls for several tickets at the same time.
 - `--keys` / `loop.scope` adds no LLM calls; it only filters which tickets run.
+- Spend caps (`budget_usd.ticket_max`, `run_max`), `loop.max_fix_rounds_ticket` and `limits.max_turns` add
+  no calls; they lower worst-case spend (see "Spend caps and turn limits").
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
   fixed instructions in the system prompt (`prompts/retro-system.md`), the script's aggregate (capped at
   `retro.max_chars`) and the known rules/gotchas (capped) in the user message; never full logs.
@@ -299,7 +332,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule
@@ -444,7 +477,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   review round (a fix may change the tests), so each round pays one base test run plus
   `workspace.setup` in the temporary worktree.
 - `models.escalate` (default `null`, e.g. `"opus"`): the model for the last gate-fix round
-  (`fix_round == loop.max_fix_rounds`) and the last review-fix round (`== loop.max_review_rounds`).
+  (`loop.max_fix_rounds`, or the ticket's last one of `loop.max_fix_rounds_ticket`) and the last review-fix
+  round (`== loop.max_review_rounds`), at most once per ticket.
   The session is resumed with `--model`, so it keeps its context; the new model has no cache for it,
   so that round pays the cache write once. Logged (`escalate: ...`), in `state.json` (`escalations`),
   `agent-kit log <n>` (`## escalations`), `agent-kit report` (`escal`) and per call in `cost.jsonl` (`model`).
