@@ -192,6 +192,9 @@ class RefineTracker:
         return [{**i, "key": self.key(i), "blocked_by": [], "unmet": []} for _, i in sorted(self.iss.items())
                 if i["state"] == "OPEN" and "ready-for-agent" in i["labels"]]
 
+    def untrusted(self, i):
+        return None
+
     def set_status(self, n, old, new):
         self.writes.append(("label", n, old, new))
         self.iss[n]["labels"] = [l for l in self.iss[n]["labels"] if l != "ready-for-agent"] + ["needs-refinement"]

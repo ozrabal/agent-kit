@@ -6,8 +6,17 @@ pr_review_comments(pr), pr_checks(pr), failed_log(run_id), reply(pr, comment_id,
 """
 import json
 import re
+from urllib.parse import quote
 
-from .util import out, sh
+from . import trust
+from .util import log, out, sh
+
+ISSUE_FIELDS = "number,title,labels,state,body,updatedAt"
+TRUST_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){owner{login} "
+               "issue(number:$n){author{login} authorAssociation "
+               "timelineItems(itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT],last:100){nodes{"
+               "... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt actor{login}}}} "
+               "userContentEdits(first:100){nodes{editedAt editor{login}}}}}}")  # timeline oldest first, edits newest first
 
 
 class GitHub:
@@ -17,6 +26,8 @@ class GitHub:
         self.t = cfg["tracker"]
         self.root = cfg["_root"]
         self._cache = None
+        self._trust = {}  # (number, updatedAt) -> reason or None: one check per issue version per run
+        self._assoc = {}  # login -> association from the collaborator permission
 
     def _gh(self, *args, check=True, input=None):
         return self.run(["gh", *args], cwd=self.root, check=check, input=input)
@@ -25,7 +36,7 @@ class GitHub:
     def issues(self, refresh=False):
         if self._cache is None or refresh:
             raw = self._gh("issue", "list", "--state", "all", "--limit", "1000",
-                           "--json", "number,title,labels,state,body").stdout
+                           "--json", ISSUE_FIELDS).stdout
             self._cache = {}
             for i in json.loads(raw):
                 i["labels"] = [l["name"] for l in i["labels"]]
@@ -35,7 +46,7 @@ class GitHub:
     def get(self, n):
         i = self.issues().get(n)
         if i is None:
-            raw = self._gh("issue", "view", str(n), "--json", "number,title,labels,state,body").stdout
+            raw = self._gh("issue", "view", str(n), "--json", ISSUE_FIELDS).stdout
             i = json.loads(raw)
             i["labels"] = [l["name"] for l in i["labels"]]
             self._cache[n] = i
@@ -63,7 +74,8 @@ class GitHub:
         return self.t["closed_counts_as_done"] and issue["state"] == "CLOSED"
 
     def candidates(self):
-        """Ready, open issues in number order, each annotated with unmet blockers."""
+        """Ready, open issues in number order, each annotated with unmet blockers and `untrusted` (why the
+        ticket may not be taken, see trust.py; None when it may)."""
         ready = self.t["labels"]["ready"]
         res = []
         for n in sorted(self.issues()):
@@ -72,8 +84,63 @@ class GitHub:
                 continue
             bl = self.blockers(i)
             unmet = [b for b in bl if not self.is_done(self.get(b))]
-            res.append({**i, "key": self.key(i), "blocked_by": bl, "unmet": unmet})
+            res.append({**i, "key": self.key(i), "blocked_by": bl, "unmet": unmet, "untrusted": self.untrusted(i)})
         return res
+
+    # --- trust: who wrote and who labelled the ticket ------------------------
+    def untrusted(self, issue):
+        """Why this ready issue may not be taken (trust.verdict), None when it may or tracker.trusted_authors_only
+        is false. Checked once per issue version (updatedAt; not cached without one); a failed check fails closed."""
+        if not self.t["trusted_authors_only"]:
+            return None
+        k = (issue["number"], issue.get("updatedAt"))
+        if k in self._trust:
+            return self._trust[k]
+        try:
+            why = trust.verdict(self.trust_facts(issue["number"]), self.cfg["pr"]["trusted_associations"],
+                                self.t["labels"]["ready"])
+        except (RuntimeError, ValueError, KeyError, TypeError) as e:  # gh failure or an unexpected answer
+            log(f"trust: #{issue['number']} check failed: {type(e).__name__}: {str(e)[:300]}")
+            why = trust.FAILED
+        if k[1]:
+            self._trust[k] = why
+        return why
+
+    def trust_facts(self, n):
+        """trust.py facts for issue n: one GraphQL call, plus one permission call per other label actor, editor
+        or renamer (per run)."""
+        raw = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"n={n}",
+                       "-f", f"query={TRUST_QUERY}").stdout
+        repo = json.loads(raw)["data"]["repository"]
+        i, owner = repo["issue"], repo["owner"]["login"]
+        author, assoc = (i.get("author") or {}).get("login"), i.get("authorAssociation")
+
+        def of(login):
+            return assoc if login and login == author else self.association(login, owner)
+
+        events = i["timelineItems"]["nodes"]
+        labelled = [{"label": e["label"]["name"], "actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]}
+                    for e in events if e.get("label")]
+        renames = [{"actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]} for e in events if not e.get("label")]
+        edits = [{"editor": (e.get("editor") or {}).get("login"), "at": e["editedAt"]} for e in i["userContentEdits"]["nodes"]]
+        return {"author": author, "association": assoc,
+                "labelled": [{**e, "association": of(e["actor"])} for e in labelled],
+                "edits": [{**e, "association": of(e["editor"])} for e in edits],
+                "renames": [{**e, "association": of(e["actor"])} for e in renames]}
+
+    def association(self, login, owner):
+        """A user's association from the repo collaborator permission (trust.actor_association); NONE for a
+        deleted account or a user the API does not know (HTTP 404). Any other failure raises (RuntimeError,
+        ValueError): a network or auth error must not make a maintainer look untrusted."""
+        if not login:
+            return "NONE"
+        if login not in self._assoc:
+            r = self._gh("api", f"repos/{{owner}}/{{repo}}/collaborators/{quote(login)}/permission", check=False)
+            ans = json.loads(r.stdout or "null") or {}
+            if r.returncode and str(ans.get("status")) != "404":
+                raise RuntimeError(f"permission of {login}: gh exit {r.returncode}: {(r.stderr or r.stdout)[:300]}")
+            self._assoc[login] = trust.actor_association(login, owner, ans.get("permission"))
+        return self._assoc[login]
 
     def wip(self):
         lab = self.t["labels"]["wip"]

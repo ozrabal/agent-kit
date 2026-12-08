@@ -12,6 +12,9 @@ DEFAULTS = {
         "blocked_by_heading": "blocked by",
         "key_pattern": r"^([A-Za-z][A-Za-z0-9]*-\d+[a-z]?)\b",
         "closed_counts_as_done": True,
+        # a ready issue is a ticket only when its author or its ready-labeller is trusted (pr.trusted_associations)
+        # and its body was not edited by an untrusted user after labelling; false: any ready issue (pre-#43)
+        "trusted_authors_only": True,
     },
     "branch": {"base": "main", "remote": "origin", "name": "{key}-{slug}"},
     "workspace": {
