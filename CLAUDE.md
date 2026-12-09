@@ -29,8 +29,10 @@ python3 -m py_compile agentkit/*.py
 
 CI (`.github/workflows/check.yml`) runs both on Python 3.10 and the latest 3.x for every PR and push
 to `main`, plus a betterleaks secret scan of the pushed commits. `tests/test_stdlib_only.py` fails on
-any import in `agentkit/` outside the standard library. Tests must not need network, `gh`, `claude`
-or a git identity.
+any import in `agentkit/` outside the standard library. `./check.sh` runs the same locally (tools
+that are not installed are reported as skipped). Repository variable `CI_CHECKS=off` skips the CI
+jobs (`gh workflow run check.yml` still runs them). Tests must not need network, `gh`, `claude` or a
+git identity.
 
 Try changes against the sandbox (`sandbox/README.md`), never a real project: `python3
 sandbox/reset.py`, then `agent-kit run --dry-run` and `agent-kit kb context '#<n>'` in
