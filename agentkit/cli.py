@@ -33,8 +33,10 @@ def main(argv=None):
     p.add_argument("ticket", type=int)
     p.add_argument("--apply", action="store_true", help="apply the posted proposal: criteria into the body, or create the split issues")
 
-    p = sub.add_parser("status", help="ready/blocked tickets and runs with cost")
+    p = sub.add_parser("status", help="ready/blocked tickets and runs with cost (reads only; no GitHub writes)")
     p.add_argument("--keys", help=KEYS_HELP)
+    p.add_argument("--sync", action="store_true", help="reconcile first: label merged PRs done, close issues, "
+                                                         "clear abandoned ones, report failed runs, remove worktrees")
     p = sub.add_parser("next", help="print the next unblocked ticket as JSON")
     p.add_argument("--keys", help=KEYS_HELP)
     sub.add_parser("reconcile", help="mark merged PRs done and clean up worktrees")
@@ -139,7 +141,8 @@ def main(argv=None):
         from . import report
         rep = report.collect(config.runs_dir(cfg), since=a.since)
         caps = report.caps_line(rep, cfg) if rep["rows"] else ""
-        footer = "\n".join(x for x in (caps, report.retro_line(config.runs_dir(cfg))) if x)
+        footer = "\n".join(x for x in (caps, report.retries_line(config.runs_dir(cfg), a.since),
+                                       report.retro_line(config.runs_dir(cfg))) if x)
         print(json.dumps(rep, indent=2) if a.json else report.render(rep) + (f"\n\n{footer}" if footer else ""))
         return 0
 
@@ -161,7 +164,7 @@ def main(argv=None):
         hook_rows = hooks.rows_for(hooks.read_rows(cfg), state, step=a.step)
         plans = [rv["plan"] for rv in state.get("reviews") or [] if rv.get("plan")]
         from .report import run_lines, spend_lines
-        notes = [] if a.step else (spend_lines(state, d / "cost.jsonl", cfg) if state else []) + run_lines(state)
+        notes = [] if a.step else (spend_lines(state, d / "cost.jsonl", cfg) if state else []) + run_lines(state, cfg["tracker"]["labels"])
         if not logs and not hook_rows and not plans and not notes:
             die(f"no Claude logs in {d}" + (f" for step {a.step}" if a.step else ""))
         for f in logs:
@@ -190,7 +193,8 @@ def main(argv=None):
     except ValueError as e:
         die(f"{'--keys' if keys is not None else 'loop.scope'}: {e}")
     if a.cmd == "status":
-        lp.reconcile()
+        if a.sync:
+            lp.reconcile()
         print("\n".join(lp.status_lines()) or "no tickets")
     elif a.cmd == "next":
         if lp.scope:

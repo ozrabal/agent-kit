@@ -28,7 +28,8 @@ python3 -m unittest discover -s tests
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
 agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB, allow_bash
-agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys)
+agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys); reads only
+agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
 agent-kit report [--json]      # cost, tokens, fix and review rounds per ticket run
 agent-kit log 12               # what Claude did on ticket #12: tool calls, errors, denials, hook calls
@@ -51,7 +52,7 @@ are local.
 
 | Step | Done by |
 |---|---|
-| reconcile merged PRs: label `done`, close issue, remove worktree | script |
+| reconcile: merged PRs -> label `done`, close issue, remove worktree; closed PRs -> `abandoned`; unreported failed runs -> `needs-human` | script |
 | pick the lowest ready issue whose "Blocked by" issues are all done | script |
 | trust check: author or ready-labeller trusted, body and title not changed by an untrusted user since labelling (`tracker.trusted_authors_only`) | script |
 | refine check: "Acceptance criteria" items, size; a ticket that fails is skipped (`loop.refine`) | script |
@@ -72,7 +73,29 @@ are local.
 | push, PR with `Closes #N`, gates, review result, concerns | script |
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
-"Needs a human" section and stops. `agent-kit run --ticket N` resumes it.
+"Needs a human" section, swaps `in-progress` for `needs-human` and stops. `agent-kit run --ticket N` resumes it.
+
+### Failures, closed PRs and a resilient `--wait`
+
+- A run that fails before any change (implement made none, worktree setup failed, ...) has no PR: status
+  `failed`, the issue goes `in-progress` -> `needs-human` with a comment (the reason, the run folder,
+  what to do). `state.json` `failure_reported` records it; when the tracker call fails, the next reconcile
+  retries it (also for failed runs from before this, while the issue is open and `in-progress`).
+  `agent-kit log <n>` (`## failure`) and `agent-kit status` (`failed: <reason>; labelled needs-human`) show it.
+  `run --ticket N`, or `ready` set again, starts it over and removes `needs-human`.
+- A PR closed without merge: reconcile removes `in-progress` (and `needs-human`, for a draft PR), the
+  worktree and the local branch, status `abandoned`. It becomes a candidate again only when you set `ready` again; then it starts fresh (trust and
+  refine checks, a new branch `<first branch>-<attempt>`, a new session, spend cap and gate-fix rounds counted
+  from the restart; also in a parallel batch); the old attempt is kept in `state.json` `previous`. A tracker
+  error on one run during reconcile is logged and that run is retried next time; the others go on.
+- `agent-kit status` only reads; `status --sync` (or `agent-kit reconcile`) does the reconcile writes.
+- `run --wait`: a `gh` error at the start of a pass (reconcile, issue list) or while picking (also a parallel
+  batch) is retried after 30, 60 and 120 s (an LLM error or spend cap is not: a retry would pay again); the run exits (code 1) only when the last retry fails too. Each retry and give-up is logged
+  and kept in `.agent/runs/retries.jsonl`; `agent-kit report` (`gh retries in run --wait`) and `doctor`
+  (`gh retries`: a warning when it gave up in the last 7 days) show them. Errors on one PR's poll are already
+  caught per PR. Without `--wait`, an error ends the run as before.
+- State files (`state.json`, `context.md`, `pr.md`, hook state, config) are written atomically: a temp file
+  in the same folder, then `os.replace`, so a crash never leaves half a file.
 
 ### Spend caps and turn limits
 

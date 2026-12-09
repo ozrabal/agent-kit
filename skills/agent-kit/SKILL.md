@@ -51,6 +51,7 @@ gate commands; use Glob, Grep and Read instead of `find` or `cd`.
 - `agent-kit doctor`: checks tools, auth, config, labels, base branch, gates and knowledge base, with a
   fix hint for each failure. Run it first when a run fails for setup reasons.
 - `agent-kit status`: ready, blocked and not-ready (refine) tickets, running PRs, their cost and lock holder.
+  Reads only; `status --sync` reconciles first (merged -> done, closed -> abandoned, failed runs reported).
   `--keys` (also on `run`, `next`; or `loop.scope`) limits a run to some tickets: keys, `#n`, ranges
   `E18-01..E18-04`, globs `E18-*`; the run stops when the scope is done and lists what it left undone and why.
 - `agent-kit report [--json] [--since <ts>]`: cost, tokens, fix and review rounds, escalated rounds, red/green
@@ -80,5 +81,8 @@ gate commands; use Glob, Grep and Read instead of `find` or `cd`.
   for a human to review. `doctor` warns when something repeats since the last retro.
 - Run state and cost logs: `.agent/runs/<issue>/` (`state.json`, `cost.jsonl`, `pr.md`, `context.md`,
   and one `<step>.log` per Claude session). `agent-kit log <issue>` prints what Claude did, readably.
-- A failed run leaves a draft PR with a "Needs a human" section; rerunning `--ticket N` resumes it.
+- A failed run leaves a draft PR with a "Needs a human" section, or with no change no PR: either way the
+  issue is labelled `needs-human` (no PR: with a comment saying why); rerunning `--ticket N` resumes it. A PR
+  closed without merge clears `in-progress`; set ready again to start that ticket fresh.
+- `run --wait` retries a `gh` error at the top of a pass (30/60/120 s, `.agent/runs/retries.jsonl`) before it exits.
 - Config: `.agent/config.json` (gates, labels, models, budgets, PR sections). `agent-kit init` drafts it.

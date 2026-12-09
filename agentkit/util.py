@@ -53,9 +53,21 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
+    write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def write_atomic(path, text):
+    """Write a text file so a reader (or a crash) never sees half of it: a temp file in the same folder, then
+    os.replace. The temp name has the pid, so parallel runs never share one."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def append_jsonl(path, row):
