@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # GitHub Actions only: the kit has no package dependencies (standard library only).
+  # The betterleaks binary in check.yml is pinned by version and sha256; update it by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

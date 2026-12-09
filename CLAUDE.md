@@ -27,6 +27,11 @@ python3 -m unittest discover -s tests
 python3 -m py_compile agentkit/*.py
 ```
 
+CI (`.github/workflows/check.yml`) runs both on Python 3.10 and the latest 3.x for every PR and push
+to `main`, plus a betterleaks secret scan of the pushed commits. `tests/test_stdlib_only.py` fails on
+any import in `agentkit/` outside the standard library. Tests must not need network, `gh`, `claude`
+or a git identity.
+
 Try changes against the sandbox (`sandbox/README.md`), never a real project: `python3
 sandbox/reset.py`, then `agent-kit run --dry-run` and `agent-kit kb context '#<n>'` in
 the sandbox clone (`<dir>/agent-kit-sandbox`, folder saved in `sandbox/.local.json`) before anything that calls the LLM.
