@@ -137,6 +137,8 @@ def config_path(root):
 
 
 RETRO_LOG, RETRO_COST_LOG = "retro.jsonl", "retro-cost.jsonl"  # in runs_dir: one row per retro; its LLM calls
+RETRIES_LOG = "retries.jsonl"  # in runs_dir: one row per gh error retried (or given up on) by `run --wait`
+RETRY_SECONDS = (30, 60, 120)  # `run --wait`: the waits before each retry of a failed gh call; then the run exits
 
 
 def runs_dir(cfg):

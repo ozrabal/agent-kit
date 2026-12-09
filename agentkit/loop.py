@@ -20,9 +20,9 @@ from pathlib import Path
 from string import Template
 
 from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, spend, tdd, trust
-from .config import FIXING_REVIEW, IMPLEMENTING, fmt, runs_dir
+from .config import FIXING_REVIEW, IMPLEMENTING, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
 from .tracker import make
-from .util import KIT_DIR, clip, compact, log, out, read_json, sh, slug, write_json
+from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, sh, slug, write_atomic, write_json
 
 IMPL_SCHEMA = {
     "type": "object",
@@ -83,6 +83,14 @@ def review_system(cfg):
     return prompt("review-system", gate_names=", ".join(g["name"] for g in map(gates._norm, cfg["gates"])) or "(none)")
 
 
+class GaveUp(RuntimeError):
+    """`run --wait`: a gh call still failed after every retry (Loop._retrying)."""
+
+
+RESTART_KEEPS = ("number", "key", "title", "scope", "refine", "refine_checks", "refine_apply", "parallel", "locks",
+                 "previous", "overrides")  # what an abandoned ticket keeps when it starts fresh (Loop._restart)
+
+
 class Run:
     """State of one ticket, persisted in <repo>/.agent/runs/<number>/state.json."""
 
@@ -98,6 +106,13 @@ class Run:
     def set(self, **kv):
         self.s.update(kv)
         write_json(self.file, self.s)
+
+    def reset(self, keep, **kv):
+        """Drop every key not in keep, set kv, write. Returns what was dropped."""
+        dropped = {k: v for k, v in self.s.items() if k not in keep}
+        self.s = {k: v for k, v in self.s.items() if k in keep}
+        self.set(**kv)
+        return dropped
 
 
 def all_runs(cfg):
@@ -167,8 +182,9 @@ def fix_model(cfg, rnd, last):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None):
+    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep):
         self.cfg = cfg
+        self.sleep = sleep  # the poll and retry waits of `run --wait` (tests pass a recorder)
         self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
@@ -185,21 +201,36 @@ class Loop:
 
     # --- reconcile and pick ----------------------------------------------
     def reconcile(self):
+        """Merged PRs -> done, closed ones -> abandoned, unreported failed runs -> needs-human. A tracker error on
+        one run is logged and leaves that run for the next reconcile; the others go on."""
         for r in all_runs(self.cfg):
-            if r["status"] not in ("pr_open", "needs_human"):
-                continue
-            pr = self.tr.pr_state(r["pr"]) if r["pr"] else self.tr.find_pr(r["branch"])
-            if not pr:
-                continue
-            if pr["state"] == "MERGED":
-                log(f"{r['key']}: PR merged -> done")
-                self.tr.set_status(r["number"], "wip", "done")
-                self.tr.close(r["number"])
-                self._cleanup(r)
-                r.set(status="done")
-            elif pr["state"] == "CLOSED":
-                log(f"{r['key']}: PR closed without merge; left as in-progress for you to decide")
-                r.set(status="abandoned")
+            try:
+                self._reconcile_one(r)
+            except RuntimeError as e:
+                log(f"{r['key'] or '#' + str(r['number'])}: reconcile failed ({one_line(e)[:200]}); retried next time")
+
+    def _reconcile_one(self, r):
+        if r["status"] == "failed" and not r["failure_reported"]:
+            self._report_failure(r)
+        if r["status"] not in ("pr_open", "needs_human"):
+            return
+        pr = self.tr.pr_state(r["pr"]) if r["pr"] else self.tr.find_pr(r["branch"])
+        if not pr:
+            return
+        if pr["state"] == "MERGED":
+            log(f"{r['key']}: PR merged -> done")
+            self.tr.set_status(r["number"], "wip", "done")
+            self.tr.close(r["number"])
+            self._cleanup(r)
+            r.set(status="done")
+        elif pr["state"] == "CLOSED":  # label first: a tracker error leaves the run for the next reconcile
+            self.tr.remove_label(r["number"], "wip")
+            self.tr.remove_label(r["number"], "needs_human")  # a draft PR of a failed run
+            self._cleanup(r)
+            r.set(status="abandoned", abandoned={"ts": int(time.time()), "pr": r["pr"] or pr.get("url")})
+            t = self.cfg["tracker"]["labels"]
+            log(f"{r['key']}: PR closed without merge -> abandoned; {t['wip']} and {t['needs_human']} removed, "
+                f"worktree and local branch removed. Set {t['ready']} again to start it fresh")
 
     def _cleanup(self, r):
         ws = r["ws"]
@@ -304,6 +335,9 @@ class Loop:
                 note = followup.status_note(r.s, self.cfg["loop"])
                 if r["status"] == "questions":
                     note = f"waiting for your answer on issue #{r['number']} (round {r['question_rounds']})"
+                if r["status"] == "failed":
+                    note = (f"failed: {one_line((r['failure'] or {}).get('reason'))[:120]}; "
+                            + report.failure_reported_text(r.s, self.cfg["tracker"]["labels"]))
                 held = parallel.holder(r.dir / "lock")
                 batch = (r["parallel"] or {}).get("batch") or []
                 working = r["status"] in ("queued", IMPLEMENTING) or str(r["status"])[len(FIXING_REVIEW):].isdigit()
@@ -324,8 +358,8 @@ class Loop:
         if number:
             i = self.tr.get(number)
             c = {**i, "key": self.tr.key(i), "blocked_by": self.tr.blockers(i)}
-            if Run(self.cfg, number)["status"]:
-                return c  # resuming: checked when it started
+            if Run(self.cfg, number)["status"] not in (None, "abandoned"):
+                return c  # resuming: checked when it started (an abandoned one starts fresh: checked again)
             why = self.tr.untrusted(i)
             if why:
                 self._not_taken(c, why, dry)
@@ -715,10 +749,15 @@ class Loop:
     def _work(self, run, issue, ctx, impl_prompt, answers=None):
         c, n, key = self.cfg, issue["number"], issue["key"]
         log(f"=== {key} (#{n}): {issue['title']}")
+        if run["status"] == "abandoned":
+            self._restart(run)
         run.set(key=key, title=issue["title"], status=IMPLEMENTING)
-        (run.dir / "context.md").write_text(ctx)
-        if c["tracker"]["labels"]["wip"] not in self.tr.get(n)["labels"]:
+        write_atomic(run.dir / "context.md", ctx)
+        labels = c["tracker"]["labels"]
+        if labels["wip"] not in self.tr.get(n)["labels"]:
             self.tr.set_status(n, "ready", "wip")
+        if labels["needs_human"] in self.tr.get(n)["labels"]:  # a failed run started again (set_status updated it)
+            self.tr.remove_label(n, "needs_human")
         failure = None
         try:
             ws = self.workspace(run, issue)
@@ -741,10 +780,46 @@ class Loop:
             ws = Path(run["ws"]) if run["ws"] else None
             impl = run["impl"] or {"summary": "", "pr_sections": [], "lessons": [], "concerns": []}
         if ws is None or not self._has_changes(ws):
-            run.set(status="failed", failure=failure)
+            run.set(status="failed", failure=failure, failure_reported=None)
             log(f"{key}: failed before any change: {failure['reason'][:300] if failure else ''}")
+            self._report_failure(run)
             return False
         return self._ship(run, ws, issue, impl, failure)
+
+    def _restart(self, run):
+        """An abandoned ticket labelled ready again starts fresh: the old attempt moves to `previous`, a new branch
+        (<first branch>-<attempt>: the old one may still be on the remote), no session, and a fresh allowance
+        (an `overrides` entry: ticket_max and gate-fix rounds count from now)."""
+        old = {k: v for k, v in run.s.items() if k not in RESTART_KEEPS}
+        previous = (run["previous"] or []) + [old]
+        first = previous[0].get("branch")
+        run.reset(RESTART_KEEPS, previous=previous, branch=f"{first}-{len(previous) + 1}" if first else None,
+                  overrides=(run["overrides"] or []) + [{"ts": int(time.time()), "was": "abandoned", "fix_rounds": 0}])
+        log(f"{run['key']}: abandoned PR {old.get('pr') or '-'}; starting fresh (attempt {len(previous) + 1})")
+
+    def _report_failure(self, run):
+        """A failed run (no PR): the issue goes in-progress -> needs-human with a comment saying why and where the
+        run folder is; state `failure_reported` records it. Only an open issue still labelled in-progress is
+        touched (else it is marked skipped). A tracker error leaves it unreported: the next reconcile retries."""
+        n, key, labels = run["number"], run["key"] or f"#{run['number']}", self.cfg["tracker"]["labels"]
+        try:
+            i = self.tr.get(n)
+            if i["state"] != "OPEN" or labels["wip"] not in i["labels"]:
+                why = "issue closed" if i["state"] != "OPEN" else f"issue not labelled {labels['wip']}"
+                run.set(failure_reported={"ts": int(time.time()), "skipped": why})
+                return
+            reason = ((run["failure"] or {}).get("reason") or "unknown").strip()
+            folder = os.path.relpath(run.dir, self.root)
+            self.tr.set_status(n, "wip", "needs_human")
+            self.tr.issue_comment(n, f"## Needs a human\n\nThe run for {key} failed before any change, so there is no "
+                                     f"PR:\n\n```\n{reason[:2000]}\n```\n\nRun folder: `{folder}` (`agent-kit log {n}`). "
+                                     f"Fix the cause, then run `agent-kit run --ticket {n}` or set `{labels['ready']}` "
+                                     f"again.\n\n{followup.MARKER}")
+        except RuntimeError as e:
+            log(f"{key}: could not report the failure on issue #{n} ({str(e)[:200]}); reconcile retries")
+            return
+        run.set(failure_reported={"ts": int(time.time())})
+        log(f"{key}: labelled {labels['needs_human']}, reason posted on issue #{n}")
 
     # --- blocking questions (loop.questions) --------------------------------
     def _impl_schema(self, run):
@@ -902,7 +977,7 @@ class Loop:
             sh(["git", "push", "-u", self.remote, run["branch"]], cwd=ws)
         body = self._pr_body(issue, impl, run, failure)
         bf = run.dir / "pr.md"
-        bf.write_text(body)
+        write_atomic(bf, body)
         pr = self.tr.find_pr(run["branch"])
         if pr and pr["state"] == "OPEN":
             self.tr.edit_pr_body(pr["number"], bf)
@@ -911,6 +986,11 @@ class Loop:
             url = self.tr.create_pr(self.base, run["branch"], issue["title"], bf,
                                     draft=bool(failure) and c["pr"]["draft_on_fail"])
         run.set(pr=url, status="needs_human" if failure else "pr_open", failure=failure)
+        if failure:  # the PR body says why ("Needs a human")
+            try:
+                self.tr.set_status(n, "wip", "needs_human")
+            except RuntimeError as e:
+                log(f"{key}: could not label issue #{n} {c['tracker']['labels']['needs_human']}: {str(e)[:200]}")
         cost = llm.cost_summary(run.cost_log) or {}
         log(f"{key}: {'DRAFT PR (needs you)' if failure else 'PR ready for review'}: {url}")
         log("cost: " + ", ".join(f"{k} ${v['usd']:.2f}/{v['calls']}x" for k, v in cost.items())
@@ -1201,18 +1281,20 @@ class Loop:
         elif self._refused():
             return 2
         self.run_start = int(os.environ.get(spend.RUN_START_ENV) or time.time())
+        try:
+            return self._passes(ticket, wait, max_tickets, dry, retry=wait and not dry)
+        except GaveUp:
+            return 1
+
+    def _passes(self, ticket, wait, max_tickets, dry, retry):
         done = 0
         if self.scope and not ticket:
             log(f"scope: {self.scope_spec}")
         while True:
             if not dry and self._run_capped():
                 return 2
-            if not os.environ.get(parallel.CHILD_ENV):  # a parallel child: the parent reconciled
-                self.reconcile()
-                if not dry and not ticket:
-                    self.answered()
-            self.tr.issues(refresh=True)
-            if self._scoped(ticket, dry) and not self.scope_runs() and not self.candidates():
+            self._retrying("pass start (reconcile, issue list)", lambda: self._pass_start(ticket, dry), retry)
+            if self._scoped(ticket, dry) and not self.scope_runs() and not self._retrying("candidates", self.candidates, retry):
                 self._stopped(f"scope {self.scope_spec}: nothing left to do or to merge.")
                 return 0
             pending = self.waiting()
@@ -1227,14 +1309,14 @@ class Loop:
                 log(f"waiting for merge: {names} (polling every {self.cfg['merge']['poll_seconds']}s, "
                     "LLM only for new comments or failed CI" + ("; auto-merge when green)" if auto else ")"))
                 if not self.follow_up():  # merged: reconcile and go on without the sleep
-                    time.sleep(self.cfg["merge"]["poll_seconds"])
+                    self.sleep(self.cfg["merge"]["poll_seconds"])
                 continue
             if max_tickets is not None and done >= max_tickets:
                 return 0
             n = parallel.slots(self.cfg["loop"]["parallel"], self.cfg["merge"]["max_open_prs"], len(pending))
             n = n if max_tickets is None else min(n, max_tickets - done)
             if not ticket and not dry and n > 1:
-                code, count = self._batch(n)
+                code, count = self._batch(n, retry)
                 if not count and self._scope_wait(wait, ticket, dry):
                     continue
                 if not count and self._run_capped():
@@ -1246,7 +1328,7 @@ class Loop:
                 if code:
                     return code
                 continue
-            issue = self.pick(ticket, dry=dry)
+            issue = self._retrying("pick", lambda: self.pick(ticket, dry=dry), retry)
             if not issue and self._scope_wait(wait, ticket, dry):
                 continue
             if not issue and not dry and self._run_capped():
@@ -1260,6 +1342,43 @@ class Loop:
             done += 1
             if dry or ticket or not ok:
                 return 0 if ok else 2
+
+    def _select(self, n):
+        """The parallel batch: ready candidates and parallel.select over them (refine checks included)."""
+        self._screen()
+        cands = self.candidates()
+        locked = {x["number"]: h for x in cands for h in [parallel.holder(Run(self.cfg, x["number"]).dir / "lock")] if h}
+        return cands, parallel.select(cands, n, locked, ready=self.refine)
+
+    def _pass_start(self, ticket, dry):
+        if not os.environ.get(parallel.CHILD_ENV):  # a parallel child: the parent reconciled
+            self.reconcile()
+            if not dry and not ticket:
+                self.answered()
+        self.tr.issues(refresh=True)
+
+    def _retrying(self, what, fn, retry):
+        """fn(); with --wait, a gh error (RuntimeError) is retried after each of RETRY_SECONDS. Every retry and the
+        final give-up is logged and kept in .agent/runs/retries.jsonl; the give-up raises GaveUp (run exits 1).
+        A spend cap or an LLM error is not retried: a retry would pay again."""
+        if not retry:
+            return fn()
+        tries = len(RETRY_SECONDS) + 1
+        for i, delay in enumerate([*RETRY_SECONDS, None], 1):
+            try:
+                return fn()
+            except (spend.CapReached, llm.LLMError):
+                raise
+            except RuntimeError as e:
+                err = one_line(e)[:300]
+                row = {"ts": int(time.time()), "what": what, "try": i, "of": tries, "error": err,
+                       "action": "gave_up" if delay is None else "retry", "sleep": delay}
+                append_jsonl(runs_dir(self.cfg) / RETRIES_LOG, row)
+                if delay is None:
+                    log(f"{what}: gh error (try {i} of {tries}): {err}; giving up, run stopped")
+                    raise GaveUp(err) from e
+                log(f"{what}: gh error (try {i} of {tries}): {err}; retrying in {delay}s")
+                self.sleep(delay)
 
     def _run_capped(self):
         """budget_usd.run_max reached: log it and the status; the run stops (no pick, poll or merge)."""
@@ -1288,7 +1407,7 @@ class Loop:
         log(f"scope: nothing to start now; waiting for {', '.join(r['key'] for r in open_)} "
             f"(polling every {self.cfg['merge']['poll_seconds']}s)")
         if not self.follow_up():
-            time.sleep(self.cfg["merge"]["poll_seconds"])
+            self.sleep(self.cfg["merge"]["poll_seconds"])
         return True
 
     def _record_scope(self, number):
@@ -1306,15 +1425,12 @@ class Loop:
                 except RuntimeError as e:
                     log(f"{r['key']}: checking answers failed: {str(e)[:300]}")
 
-    def _batch(self, n):
+    def _batch(self, n, retry=False):
         """Up to n independent ready tickets at the same time, one `agent-kit run --ticket N` process each.
         This process prepares what the children would race on: the kb index (they only read it) and the
         worktrees (git config writes). Returns (exit code, tickets started)."""
         c = self.cfg
-        self._screen()
-        cands = self.candidates()
-        locked = {x["number"]: h for x in cands for h in [parallel.holder(Run(c, x["number"]).dir / "lock")] if h}
-        sel = parallel.select(cands, n, locked, ready=self.refine)
+        cands, sel = self._retrying("parallel pick", lambda: self._select(n), retry)
         left = "; ".join(f"#{x['number']} {x['why']}" for x in sel["left"])
         if not sel["picked"]:
             log("parallel: nothing to start" + (f" ({left})" if left else ""))
@@ -1333,6 +1449,8 @@ class Loop:
         started, failed = [], False
         for num in sel["picked"]:
             run = Run(c, num)
+            if run["status"] == "abandoned":  # the child sees status queued: start it fresh here
+                self._restart(run)
             try:
                 self.workspace(run, issues[num])
             except RuntimeError as e:  # this ticket only; the others still run

@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, kb, protect, retro, scope, spend, tdd, trust
+from . import agentenv, allowlist, hooks, kb, protect, report, retro, scope, spend, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import read_json, read_jsonl, sh
 
@@ -226,6 +226,22 @@ def check_spend(ctx):
     return [warning("spend", f"{note}: {bad}") if bad else info("spend", note)]
 
 
+RETRIES_DAYS = 7  # check_retries looks this far back
+
+
+def check_retries(ctx):
+    """gh errors `run --wait` retried in the last week (.agent/runs/retries.jsonl); a warning when it gave up."""
+    n = report.retries(runs_dir(ctx.cfg), time.time() - RETRIES_DAYS * 86400)
+    if not n["retried"] and not n["gave_up"]:
+        return [result("gh retries", True)]
+    note = f"last {RETRIES_DAYS} days: retried {n['retried']}, gave up {n['gave_up']}"
+    if n["gave_up"]:
+        last = n["last_gave_up"]
+        return [warning("gh retries", f"{note} (last: {last.get('what')}: {last.get('error')}); "
+                                      "check `gh auth status` and GitHub, then run again")]
+    return [info("gh retries", f"{note} (transient gh errors)")]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -241,7 +257,7 @@ def check_retro(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend,
+          check_spend, check_retries,
           check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_retro]
 
 

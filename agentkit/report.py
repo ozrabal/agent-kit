@@ -7,8 +7,8 @@ from . import hooks as hook_log
 from . import spend
 from .followup import poll_text
 from .llm import step_kind
-from .config import RETRO_LOG
-from .util import plural, read_json, read_jsonl
+from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
+from .util import one_line, plural, read_json, read_jsonl
 
 TOKENS = ("in", "cache_r", "out")
 HOOKS = ("hook_calls", "edit_blocks", "stop_blocks", "guard_blocks", "gates_blocks", "hook_errors")  # gates: in-session `agent-kit gates`
@@ -77,7 +77,7 @@ def newer(rows, since):
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
                  "overrides")  # state.json lists whose entries carry a ts
-STAMPED_LAST = ("failure", "needs_human", "refine", "refine_apply", "parallel", "cap")  # one dict with a ts, the last recorded
+STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap")  # one dict with a ts, the last recorded
 
 
 def since_state(state, since):
@@ -146,6 +146,19 @@ def retro_line(runs_dir):
             f"{last.get('gotchas') or 0} gotchas, {last.get('config') or 0} config)")
 
 
+def retries(runs_dir, since=None):
+    """Rows of .agent/runs/retries.jsonl at or after since: {"retried", "gave_up" (count), "last_gave_up" (row)}."""
+    rows = [r for r in read_jsonl(Path(runs_dir) / RETRIES_LOG) if since is None or (r.get("ts") or 0) >= since]
+    gave = [r for r in rows if r.get("action") == "gave_up"]
+    return {"retried": len(rows) - len(gave), "gave_up": len(gave), "last_gave_up": gave[-1] if gave else None}
+
+
+def retries_line(runs_dir, since=None):
+    """`agent-kit report` footer: gh errors `run --wait` retried and gave up on; "" when none."""
+    n = retries(runs_dir, since)
+    return f"gh retries in run --wait: {n['retried']}, gave up {n['gave_up']}" if n["retried"] or n["gave_up"] else ""
+
+
 def caps_line(rep, cfg):
     """`agent-kit report` footer: the caps in effect, the costliest ticket and how many a cap stopped."""
     b, rows, usd = cfg["budget_usd"], rep["rows"], spend.usd
@@ -170,9 +183,23 @@ def spend_lines(state, cost_log, cfg):
     return lines
 
 
-def run_lines(state):
-    """`agent-kit log` lines for a run's scope, red/green checks, escalated fix rounds, follow-up, refine, parallel."""
+def failure_reported_text(state, labels):
+    """Whether a failed run (no PR) was reported on its issue (Loop._report_failure); labels = tracker.labels."""
+    rep = state.get("failure_reported") or {}
+    if rep.get("skipped"):
+        return f"not reported ({rep['skipped']})"
+    if rep:
+        return f"labelled {labels['needs_human']}, reason posted on the issue"
+    return f"not reported yet (the next reconcile labels {labels['needs_human']} and comments)"
+
+
+def run_lines(state, labels=None):
+    """`agent-kit log` lines for a run's scope, failure, red/green checks, escalated fix rounds, follow-up, refine,
+    parallel. labels: tracker.labels (default labels when not given)."""
     lines = ["## scope", state["scope"]] if state.get("scope") else []
+    if state.get("status") == "failed" and state.get("failure"):
+        lines += ["## failure", one_line(state["failure"].get("reason"))[:300],
+                  failure_reported_text(state, labels or DEFAULTS["tracker"]["labels"])]
     if state.get("tdd_checks"):
         lines.append("## tdd")
         lines += [f"{i}. {t['status'].upper()}{' gate ' + t['gate'] if t.get('gate') else ''}, {t['secs']}s: "
@@ -189,8 +216,9 @@ def run_lines(state):
         follow.append(line + (f" {f['commit']}" if f.get("commit") else ""))
     if state.get("needs_human"):
         follow.append(f"needs a human: {state['needs_human']['reason']}")
-    follow += [f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
-               f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
+    follow += [f"restart: abandoned PR, started fresh on {state.get('branch') or 'a new branch'}" if o["was"] == "abandoned"
+               else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
+                    f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
     return lines + (["## follow-up", *follow] if follow else []) + refine_lines(state) + parallel_lines(state)
 
 
