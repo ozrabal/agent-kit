@@ -1,9 +1,12 @@
 name: check
 
+# Repository variable CI_CHECKS=off skips every job (run ./check.sh locally instead);
+# workflow_dispatch still runs them on demand.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,6 +18,7 @@ concurrency:
 jobs:
   test:
     name: tests (Python ${{ matrix.python }})
+    if: vars.CI_CHECKS != 'off' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -34,6 +38,7 @@ jobs:
 
   secrets:
     name: secret scan
+    if: vars.CI_CHECKS != 'off' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -52,7 +57,7 @@ jobs:
           echo "$BETTERLEAKS_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" betterleaks
       # PR: its commits. Push: before..after, or all history up to after when before is
-      # unknown (new branch, or a force-push left it outside the clone). -m: merge commits too.
+      # unknown (new branch, force-push) or on a manual run. -m: merge commits too.
       - name: scan commits
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -65,7 +70,7 @@ jobs:
           elif [ -n "$PUSH_BEFORE" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
             range="$PUSH_BEFORE..$PUSH_AFTER"
           else
-            range="$PUSH_AFTER"
+            range="${PUSH_AFTER:-HEAD}"
           fi
           echo "scanning $range"
           "$RUNNER_TEMP/betterleaks" git --no-banner --redact --log-opts="-m $range" .
