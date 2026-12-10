@@ -13,15 +13,17 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, spend, tdd, trust
+from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
 from .config import FIXING_REVIEW, IMPLEMENTING, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
-from .tracker import make
+from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, sh, slug, write_atomic, write_json
 
 IMPL_SCHEMA = {
@@ -88,7 +90,7 @@ class GaveUp(RuntimeError):
 
 
 RESTART_KEEPS = ("number", "key", "title", "scope", "refine", "refine_checks", "refine_apply", "parallel", "locks",
-                 "previous", "overrides")  # what an abandoned ticket keeps when it starts fresh (Loop._restart)
+                 "previous", "overrides", "stale")  # what an abandoned ticket keeps when it starts fresh (Loop._restart)
 
 
 class Run:
@@ -141,6 +143,7 @@ def has_criteria(body, heading="acceptance criteria"):
 TIERS = ("skip", "light", "full")
 FOLLOWING = ("pr_open", "fixing-review-comments", "fixing-review-ci")  # polled; a fix status = interrupted fix
 POLLS_KEPT = 50  # state.json keeps the last polls only; --wait polls every merge.poll_seconds
+FRESH = (None, "abandoned", "stale")  # run statuses a picked ticket starts from scratch (no session to resume)
 LOCKS_KEPT = 40  # state.json keeps the last lock events (taken, released, stale, busy)
 
 
@@ -191,7 +194,7 @@ class Loop:
         self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
         self.run_start = None  # unix ts the `agent-kit run` started (the parent's, in a parallel child): run_max
         self.run_capped = False  # budget_usd.run_max was hit in this process: follow_up ends its pass
-        self._told = set()  # (number, reason) already logged by _not_taken
+        self._told = set()  # (number, message) already logged by _told_once
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
         self.tr = tracker or make(cfg)
@@ -257,9 +260,7 @@ class Loop:
         """Log why a ticket is not taken. A body or title changed by an untrusted user after labelling (not on a dry
         call) goes back to the refine label with a comment, so a human checks the edit and labels it again."""
         n = issue["number"]
-        if (n, why) not in self._told:
-            self._told.add((n, why))
-            log(f"trust: #{n} not taken: {why}")
+        self._told_once(n, f"trust: #{n} not taken: {why}")
         t = self.cfg["tracker"]["labels"]
         if why == trust.EDITED and not dry and t["ready"] in self.tr.get(n)["labels"]:
             self.tr.set_status(n, "ready", "refine")
@@ -319,6 +320,8 @@ class Loop:
             elif not chk["ok"]:
                 shown.add(c["number"])
                 lines.append(f"REFINE  #{c['number']} {c['title']}: not ready: {'; '.join(chk['reasons'])}")
+            elif self.cfg["loop"]["triage"] and (hits := self._overlap(c, Run(self.cfg, c["number"]))[1]):
+                lines.append(f"WAITS   #{c['number']} {c['title']}: {stale.overlap_text(hits)}")
             else:
                 lines.append(f"READY   #{c['number']} {c['title']}")
         for r in filter(self.in_scope, all_runs(self.cfg)):
@@ -335,6 +338,8 @@ class Loop:
                 note = followup.status_note(r.s, self.cfg["loop"])
                 if r["status"] == "questions":
                     note = f"waiting for your answer on issue #{r['number']} (round {r['question_rounds']})"
+                if r["status"] in ("stale", "abandoned"):  # an abandoned run found stale since keeps its status
+                    note = report.stale_note(r.s, self.cfg["tracker"]["labels"]) or note
                 if r["status"] == "failed":
                     note = (f"failed: {one_line((r['failure'] or {}).get('reason'))[:120]}; "
                             + report.failure_reported_text(r.s, self.cfg["tracker"]["labels"]))
@@ -358,18 +363,126 @@ class Loop:
         if number:
             i = self.tr.get(number)
             c = {**i, "key": self.tr.key(i), "blocked_by": self.tr.blockers(i)}
-            if Run(self.cfg, number)["status"] not in (None, "abandoned"):
-                return c  # resuming: checked when it started (an abandoned one starts fresh: checked again)
+            if Run(self.cfg, number)["status"] not in FRESH:
+                return c  # resuming: checked when it started (an abandoned or stale one starts fresh: checked again)
             why = self.tr.untrusted(i)
             if why:
                 self._not_taken(c, why, dry)
                 return None
-            return c if self.refine(c, mode, record=not dry) else None
+            return c if self.refine(c, mode, record=not dry) and self._triaged(c, dry) else None
         self._screen(dry)
         for c in self.candidates():
-            if not c["unmet"] and self.refine(c, mode, record=not dry):
+            if not c["unmet"] and self.refine(c, mode, record=not dry) and self._triaged(c, dry):
                 return c
         return None
+
+    # --- triage: is the ticket stale? (loop.triage, no LLM) ------------------
+    def _triaged(self, issue, dry=False):
+        """The pick-time points of the stale triage: a named path deleted from the base -> stale (refine label and
+        a comment); another open PR touching the files the ticket names -> it waits (skipped, nothing written to
+        the issue, picked again once that PR closes). True when the ticket may go on. dry: log only."""
+        if not self.cfg["loop"]["triage"]:
+            return True
+        n, run = issue["number"], Run(self.cfg, issue["number"])
+        if run["status"] not in FRESH:
+            return True  # a run in progress (resuming) was triaged when it started
+        words = stale.named(stale.ticket_text(issue))
+        tracked = protect.tracked_files(self.cfg, self.root)
+        gone = stale.gone(words, tracked, stale.deleted(self.cfg, self.root, words))
+        if gone:
+            self._stale(run, issue, stale.PATHS, f"{', '.join(f'`{g}`' for g in gone)} "
+                                                 f"{'was' if len(gone) == 1 else 'were'} deleted from {self.upstream}",
+                        "ready", dry)
+            return False
+        files, hits = self._overlap(issue, run, words, tracked)
+        if hits:
+            evidence = stale.overlap_text(hits)
+            self._told_once(n, f"triage: #{n} waits: {evidence}; picked again once that PR closes")
+            last = (run["stale"] or [{}])[-1]
+            if not dry and (last.get("action"), last.get("evidence")) != ("waits", evidence):
+                self._record_stale(run, stale.OVERLAP, "waits", evidence, prs=[h["number"] for h in hits])
+            return False
+        log(f"triage: #{n} ok: {len(words)} path-like word(s), none deleted; {len(files)} tracked file(s)"
+            + (", no other open PR touches them" if files else ""))
+        return True
+
+    def _overlap(self, issue, run, words=None, tracked=None):
+        """(tracked files the ticket names, open PRs other than its own that touch them: [{number, files}])."""
+        words = stale.named(stale.ticket_text(issue)) if words is None else words
+        tracked = protect.tracked_files(self.cfg, self.root) if tracked is None else tracked
+        files = stale.ticket_files(words, tracked)
+        hits = stale.overlap(files, self.tr.open_pr_files(), own_pr=pr_number(run["pr"]) if run["pr"] else None,
+                             own_branch=run["branch"], number=issue["number"]) if files else []
+        return files, hits
+
+    def _record_stale(self, run, point, action, evidence, **extra):
+        """Append a stamped triage result to state.json `stale` (agent-kit log, report, status)."""
+        run.set(stale=(run["stale"] or []) + [_stamped({"point": point, "action": action, "evidence": evidence, **extra})])
+
+    def _stale(self, run, issue, point, evidence, old, dry):
+        """A stale ticket: label old -> refine, a `stale: <point> · <evidence>` comment, run status stale (an
+        abandoned run keeps its status: _work restarts it on a new branch either way). dry: log only."""
+        n = issue["number"]
+        log(f"triage: #{n} stale: {point} · {evidence}" + ("" if dry else f"; labelled {self.cfg['tracker']['labels']['refine']}"))
+        if dry:
+            return
+        self.tr.set_status(n, old, "refine")
+        self.tr.issue_comment(n, stale.comment(point, evidence, self.cfg["tracker"]["labels"]))
+        run.set(key=issue["key"], title=issue["title"], status=run["status"] if run["status"] == "abandoned" else "stale")
+        self._record_stale(run, point, "stale", evidence)
+
+    def _check_of(self, issue):
+        """(the ticket's `Check:` command or None, why the allowlist refuses it or "")."""
+        cmd = stale.check_command(issue.get("body")) if self.cfg["loop"]["triage"] else None
+        return cmd, allowlist.refuses(self.cfg, cmd) if cmd else ""
+
+    def _check_stale(self, run, ws, issue):
+        """The ticket's `Check:` command, in the fresh worktree before implement (loop.triage). Refused by the
+        implement allowlist, already passing (exit 0) or broken (126/127): stale, the worktree and branch removed
+        (branch mode: the checkout goes back to the base first). Any other exit: still to do. True when stale."""
+        cmd, why = self._check_of(issue)
+        if not cmd:
+            return False
+        if why:
+            evidence = f"`{cmd}` is not allowed: {why}"
+        else:
+            code, secs = self._run_check(cmd, ws)
+            verdict = stale.check_verdict(code)
+            evidence = f"`{cmd}`: {verdict}" if verdict else (
+                f"`{cmd}`: exit {code} after {secs}s, still to do" if code is not None
+                else f"`{cmd}` timed out after {secs}s: treated as still to do")
+            if not verdict:
+                log(f"triage: #{issue['number']} check {evidence}")
+                self._record_stale(run, stale.CHECK, "go", evidence)
+                return False
+        self._stale(run, issue, stale.CHECK, evidence, "wip", dry=False)
+        if self.cfg["workspace"]["mode"] != "worktree":
+            if sh(["git", "switch", self.base], cwd=self.root, check=False).returncode:
+                sh(["git", "switch", "--detach", self.upstream], cwd=self.root, check=False)
+        self._cleanup(run)
+        return True
+
+    def _run_check(self, cmd, ws):
+        """(exit code or None on timeout, seconds) of a Check command, run without a shell in ws with the gate env
+        (loop.triage_timeout). A command that cannot start (not found: 127, any other OS error: 126) is broken."""
+        t0 = time.time()
+        try:
+            r = subprocess.run(shlex.split(cmd), cwd=ws, env=agentenv.gate_env(self.cfg, self.environ),
+                               capture_output=True, text=True, timeout=self.cfg["loop"]["triage_timeout"])
+            code = r.returncode
+        except FileNotFoundError:
+            code = 127
+        except OSError:
+            code = 126
+        except subprocess.TimeoutExpired:
+            code = None
+        return code, round(time.time() - t0, 1)
+
+    def _told_once(self, n, msg):
+        """Log msg once per process (an untrusted or waiting ticket is skipped on every pass)."""
+        if (n, msg) not in self._told:
+            self._told.add((n, msg))
+            log(msg)
 
     # --- refine: is the ticket ready? ----------------------------------------
     def refine(self, issue, mode=None, record=True):
@@ -704,6 +817,10 @@ class Loop:
                              questions=ask)
         if dry:
             print(impl_prompt)
+            cmd, why = self._check_of(issue)
+            if cmd:
+                log(f"triage: {key} Check: would be refused ({why}): stale" if why else
+                    f"triage: {key} Check: would run `{cmd}` in the worktree before implement")
             log(f"dry run: {key} would start; prompt is {len(impl_prompt)} chars (~{len(impl_prompt) // 4} tokens)")
             return True
 
@@ -749,6 +866,7 @@ class Loop:
     def _work(self, run, issue, ctx, impl_prompt, answers=None):
         c, n, key = self.cfg, issue["number"], issue["key"]
         log(f"=== {key} (#{n}): {issue['title']}")
+        fresh = run["status"] in (*FRESH, "queued")  # the Check runs once per fresh start (queued: a batch child)
         if run["status"] == "abandoned":
             self._restart(run)
         run.set(key=key, title=issue["title"], status=IMPLEMENTING)
@@ -768,6 +886,8 @@ class Loop:
                 log("resuming: existing changes and session found, skipping implement")
                 impl = run["impl"]
             else:
+                if fresh and not run["session"] and self._check_stale(run, ws, issue):
+                    return True  # stale: labelled refine, the loop goes on
                 impl = self._impl(run, ws, impl_prompt, "implement", schema=self._impl_schema(run))
             if self._ask(run, issue, impl):
                 return True
@@ -1348,7 +1468,7 @@ class Loop:
         self._screen()
         cands = self.candidates()
         locked = {x["number"]: h for x in cands for h in [parallel.holder(Run(self.cfg, x["number"]).dir / "lock")] if h}
-        return cands, parallel.select(cands, n, locked, ready=self.refine)
+        return cands, parallel.select(cands, n, locked, ready=lambda c: self.refine(c) and self._triaged(c))
 
     def _pass_start(self, ticket, dry):
         if not os.environ.get(parallel.CHILD_ENV):  # a parallel child: the parent reconciled
@@ -1484,7 +1604,7 @@ def undone_reason(labels, names, done, unmet, run_status, refine_reasons, untrus
         return "needs a human"
     if run_status == "questions":
         return "waiting for your answers"
-    if run_status and run_status != "done":
+    if run_status and run_status not in ("done", "stale"):  # stale: the refine label says why
         return f"run status {run_status}"
     for k in ("needs_human", "refine", "wip"):
         if names[k] in labels:

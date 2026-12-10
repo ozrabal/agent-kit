@@ -164,5 +164,26 @@ class RemoveLabel(unittest.TestCase):
         self.assertEqual(fake.calls, [["gh", "issue", "edit", "158", "--remove-label", "needs-refinement"]])
 
 
+class OpenPrFiles(unittest.TestCase):
+    """#48: the files each open PR touches (stale-ticket overlap), one gh call per issue-list refresh."""
+    PRS = [{"number": 3, "headRefName": "a", "files": [{"path": "todo/store.py", "additions": 1, "deletions": 0}],
+            "closingIssuesReferences": [{"number": 7}]},
+           {"number": 4, "headRefName": "b", "files": []}]
+
+    def test_number_branch_and_paths(self):
+        t, fake = gh({"pr list --state open": (0, json.dumps(self.PRS)), "issue list": (0, "[]")})
+        self.assertEqual(t.open_pr_files(), [{"number": 3, "branch": "a", "files": ["todo/store.py"], "closes": [7]},
+                                             {"number": 4, "branch": "b", "files": [], "closes": []}])
+        self.assertIn("number,headRefName,files,closingIssuesReferences", " ".join(fake.calls[0]))
+
+    def test_cached_until_the_issue_list_is_refreshed(self):
+        t, fake = gh({"pr list --state open": (0, json.dumps(self.PRS)), "issue list": (0, "[]")})
+        t.open_pr_files()
+        t.open_pr_files()
+        t.issues(refresh=True)
+        t.open_pr_files()
+        self.assertEqual(sum("pr list" in " ".join(c) for c in fake.calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

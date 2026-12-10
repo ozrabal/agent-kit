@@ -128,7 +128,7 @@ class Select(unittest.TestCase):
         got = parallel.select(cands, 2, locked={153: {"pid": 99, "ts": 1}}, ready=lambda c: c["number"] != 156)
         self.assertEqual(got["picked"], [157, 158])
         self.assertEqual(got["left"], [{"number": 153, "why": "locked by pid 99 (another agent-kit run)"},
-                                       {"number": 156, "why": "not ready (refine)"}])
+                                       {"number": 156, "why": "not ready (refine or triage)"}])
 
     def test_ready_is_asked_only_until_slots_are_full(self):
         """ready() may cost an LLM call (refine auto): never call it for tickets that would not run anyway."""

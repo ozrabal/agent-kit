@@ -25,6 +25,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SEED = HERE / "seed"
 ISSUES = HERE / "issues.json"
+# added and deleted again on top of the seed, so a ticket can name a file the history deleted (stale triage)
+DELETED = "todo/export.py"
+DELETED_TEXT = '''"""CSV export of the task list (unused; removed)."""
+import csv
+import sys
+
+
+def export(tasks, out=sys.stdout):
+    w = csv.writer(out)
+    w.writerow(["id", "title", "done"])
+    for t in tasks:
+        w.writerow([t["id"], t["title"], t["done"]])
+'''
 LOCAL = HERE / ".local.json"  # remembered settings for this machine, gitignored
 
 
@@ -121,6 +134,11 @@ def main():
     run(["git", "init", "-q", "-b", "main"], cwd=local)
     run(["git", "add", "-A"], cwd=local)
     run(["git", "commit", "-q", "-m", "Sandbox seed"], cwd=local)
+    (local / DELETED).write_text(DELETED_TEXT)
+    run(["git", "add", DELETED], cwd=local)
+    run(["git", "commit", "-q", "-m", "Add CSV export"], cwd=local)
+    run(["git", "rm", "-q", DELETED], cwd=local)
+    run(["git", "commit", "-q", "-m", "Remove the unused CSV export"], cwd=local)
     run(["git", "remote", "add", "origin", f"https://github.com/{slug}.git"], cwd=local)
     run(["git", "push", "-q", "--force", "-u", "origin", "main"], cwd=local)
     gh("repo", "edit", slug, "--default-branch", "main", check=False)

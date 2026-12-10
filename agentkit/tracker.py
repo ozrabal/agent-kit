@@ -1,7 +1,7 @@
 """Issue tracker adapter. Only GitHub for now; the loop talks to this interface:
 issues(), get(n), key(issue), blockers(issue), is_done(issue), candidates(),
 set_status(n, old, new), remove_label(n, status), close(n, reason), create_issue(title, body, labels), issue_comments(n),
-issue_comment(n, body), edit_body(n, body), find_pr(branch), create_pr(...), pr_state(ref),
+issue_comment(n, body), edit_body(n, body), find_pr(branch), open_pr_files(), create_pr(...), pr_state(ref),
 pr_review_comments(pr), pr_checks(pr), failed_log(run_id), reply(pr, comment_id, body), comment(pr, body).
 """
 import json
@@ -28,6 +28,7 @@ class GitHub:
         self._cache = None
         self._trust = {}  # (number, updatedAt) -> reason or None: one check per issue version per run
         self._assoc = {}  # login -> association from the collaborator permission
+        self._pr_files = None  # open PRs and their files, until the issue list is refreshed
 
     def _gh(self, *args, check=True, input=None):
         return self.run(["gh", *args], cwd=self.root, check=check, input=input)
@@ -35,6 +36,7 @@ class GitHub:
     # --- issues -----------------------------------------------------------
     def issues(self, refresh=False):
         if self._cache is None or refresh:
+            self._pr_files = None
             raw = self._gh("issue", "list", "--state", "all", "--limit", "1000",
                            "--json", ISSUE_FIELDS).stdout
             self._cache = {}
@@ -197,6 +199,19 @@ class GitHub:
                        "--json", "number,state,url,isDraft").stdout
         prs = json.loads(raw)
         return prs[0] if prs else None
+
+    def open_pr_files(self):
+        """Open PRs as [{number, branch, files, closes: issue numbers}] (stale-ticket overlap); gh lists at most
+        100 files of each PR.
+        Cached until issues(refresh=True)."""
+        if self._pr_files is None:
+            raw = self._gh("pr", "list", "--state", "open", "--limit", "200",
+                           "--json", "number,headRefName,files,closingIssuesReferences").stdout
+            self._pr_files = [{"number": p["number"], "branch": p["headRefName"],
+                               "files": [f["path"] for f in p.get("files") or []],
+                               "closes": [i["number"] for i in p.get("closingIssuesReferences") or []]}
+                              for p in json.loads(raw or "[]")]
+        return self._pr_files
 
     def pr_state(self, ref):
         raw = self._gh("pr", "view", str(ref), "--json", "number,state,url,isDraft").stdout

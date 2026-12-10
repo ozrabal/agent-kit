@@ -226,20 +226,34 @@ def check_spend(ctx):
     return [warning("spend", f"{note}: {bad}") if bad else info("spend", note)]
 
 
-RETRIES_DAYS = 7  # check_retries looks this far back
+RECENT_DAYS = 7  # check_retries and check_triage look this far back
 
 
 def check_retries(ctx):
     """gh errors `run --wait` retried in the last week (.agent/runs/retries.jsonl); a warning when it gave up."""
-    n = report.retries(runs_dir(ctx.cfg), time.time() - RETRIES_DAYS * 86400)
+    n = report.retries(runs_dir(ctx.cfg), time.time() - RECENT_DAYS * 86400)
     if not n["retried"] and not n["gave_up"]:
         return [result("gh retries", True)]
-    note = f"last {RETRIES_DAYS} days: retried {n['retried']}, gave up {n['gave_up']}"
+    note = f"last {RECENT_DAYS} days: retried {n['retried']}, gave up {n['gave_up']}"
     if n["gave_up"]:
         last = n["last_gave_up"]
         return [warning("gh retries", f"{note} (last: {last.get('what')}: {last.get('error')}); "
                                       "check `gh auth status` and GitHub, then run again")]
     return [info("gh retries", f"{note} (transient gh errors)")]
+
+
+def check_triage(ctx):
+    """What the stale-ticket triage before implement checks (loop.triage), and what it found in the last week."""
+    if not ctx.cfg["loop"]["triage"]:
+        return [info("triage", "off (loop.triage false): every ready ticket goes to implement")]
+    since, acts = time.time() - RECENT_DAYS * 86400, []
+    d = runs_dir(ctx.cfg)
+    for f in sorted(d.glob("*/state.json")) if d.is_dir() else []:
+        acts += [x.get("action") for x in (read_json(f, {}) or {}).get("stale") or [] if (x.get("ts") or 0) >= since]
+    return [info("triage", f"on: paths the ticket names deleted from the base, open PRs touching the same files "
+                           f"(the ticket waits), a `Check:` line that already passes or is broken (implement "
+                           f"allowlist); last {RECENT_DAYS} days: {acts.count('stale')} stale, "
+                           f"{acts.count('waits')} waiting")]
 
 
 def check_retro(ctx):
@@ -257,7 +271,7 @@ def check_retro(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_retries,
+          check_spend, check_triage, check_retries,
           check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_retro]
 
 
