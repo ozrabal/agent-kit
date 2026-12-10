@@ -1,6 +1,7 @@
 """The Bash allowlist of implement and fix sessions. Ticket text is untrusted, so no entry may open
 arbitrary commands: kit commands are read-only, gate and autofix commands are allowed exactly."""
 import re
+import shlex
 
 # a space before `*`: `git diff*` would also match `git difftool -x <cmd>`; the guard denies the
 # file-writing and command-running flags of these (git --output/--ext-diff, rg --pre)
@@ -111,6 +112,35 @@ def refusal(cfg):
         return ""
     return ("the Bash allowlist lets a session run any command: " + "; ".join(map(describe, found))
             + ". Ticket text is untrusted; narrow these entries, or set implement.allow_unsafe_bash: true")
+
+
+# a ticket's command runs without a shell: chaining, pipes, redirects and substitution are refused outright
+SHELL_CHARS = re.compile(r"[;&|<>$`\n]")
+
+
+def _pattern_matches(cmd, pattern):
+    """True when the command matches an allowlist pattern (`*` = anything, the rest literal)."""
+    return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), cmd) is not None
+
+
+def refuses(cfg, cmd):
+    """Why a ticket's command (stale.py `Check:`) must not run, or "": it must match a rule an implement session
+    gets (rules()), use no shell operators and match no guard.deny_bash pattern."""
+    if not cmd.strip():
+        return "the command is empty"
+    if SHELL_CHARS.search(cmd):
+        return "it uses shell operators (; & | < > $ `), and the command runs without a shell"
+    try:
+        words = shlex.split(cmd)
+    except ValueError as e:
+        return f"it cannot be split into words ({e})"
+    hit = next((p for p in cfg["guard"]["deny_bash"] if re.search(p, cmd)), None)
+    if hit:
+        return f"it matches guard.deny_bash ({hit})"
+    flat = " ".join(words)
+    if not any(_pattern_matches(flat, _pattern(r)) for r in rules(cfg)):
+        return "no rule of the implement allowlist allows it (gate and autofix commands, implement.allow_bash, read-only commands)"
+    return ""
 
 
 def render(cfg):

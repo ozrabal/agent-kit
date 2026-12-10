@@ -46,6 +46,35 @@ class SandboxTickets(unittest.TestCase):
             self.assertTrue(t.get("probe"), t["title"])
 
 
+class StaleTickets(unittest.TestCase):
+    """#48: one ticket names a file the seed history deleted, one has a `Check:` that already passes."""
+
+    def setUp(self):
+        self.tickets = {t["title"]: t for t in json.loads((ROOT / "sandbox" / "issues.json").read_text())}
+        self.cfg = copy.deepcopy(DEFAULTS)
+        seed = json.loads((ROOT / "sandbox" / "seed" / ".agent" / "config.json").read_text())
+        self.cfg["implement"]["allow_bash"] = seed["implement"]["allow_bash"]
+        self.cfg["gates"] = seed["gates"]
+
+    def test_deleted_file_ticket_names_the_file_reset_deletes(self):
+        from agentkit import stale
+        t = self.tickets["Fix the CSV export header"]
+        self.assertTrue(t["ready"])
+        self.assertIn(reset.DELETED, stale.named(t["body"]))
+        self.assertFalse((ROOT / "sandbox" / "seed" / reset.DELETED).exists())
+
+    def test_check_ticket_has_an_allowed_check_that_passes_on_the_seed(self):
+        import subprocess
+        from agentkit import allowlist, stale
+        t = self.tickets["Make `done` mark a task as done"]
+        cmd = stale.check_command(t["body"])
+        self.assertEqual(allowlist.refuses(self.cfg, cmd), "")
+        import os
+        r = subprocess.run(cmd.split(), cwd=ROOT / "sandbox" / "seed", capture_output=True,
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(r.returncode, 0)
+
+
 class SafeDelete(unittest.TestCase):
     def test_guard(self):
         import subprocess

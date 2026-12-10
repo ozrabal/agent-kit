@@ -130,7 +130,7 @@ def select(candidates, n, locked, ready):
         elif len(picked) >= n:
             why = f"no free slot ({len(picked)} of {n} used)"
         elif not ready(c):
-            why = "not ready (refine)"
+            why = "not ready (refine or triage)"
         else:
             picked.append(num)
             continue

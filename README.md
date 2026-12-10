@@ -57,7 +57,9 @@ are local.
 | trust check: author or ready-labeller trusted, body and title not changed by an untrusted user since labelling (`tracker.trusted_authors_only`) | script |
 | refine check: "Acceptance criteria" items, size; a ticket that fails is skipped (`loop.refine`) | script |
 | refine proposal for a skipped ticket (`loop.refine: "auto"`): comment + label `needs-refinement` | LLM (lean, once per body) |
+| stale triage (`loop.triage`): a named path deleted from the base -> stale; an open PR touching the same files -> the ticket waits | script |
 | label `in-progress`, worktree from `origin/<base>`, setup commands | script |
+| stale triage: the ticket's `Check:` command, if any; already passing or broken -> stale (label `needs-refinement`, comment) | script |
 | context pack from `.knowledge/` (FTS5 search + import graph + past tickets + gotchas) | script |
 | implement | LLM (full Claude Code, scoped tools and Bash allowlist) |
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
@@ -150,6 +152,42 @@ command with the reason (`doctor` checks `loop.scope` too). Filtering is script 
   `not ready: ...`. `status` starts with a `SCOPE` line and lists only in-scope tickets and runs; `run`
   (also `--dry-run`) and `next` log `scope: ...`. A ticket started by a scoped run records it in
   `state.json` (`scope`), shown by `agent-kit log <n>` (`## scope`).
+
+## Stale tickets (`loop.triage`)
+
+Before an implement session (default budget $8) the loop checks, with scripts only, that the ticket is not
+already dead. `loop.triage` (default `true`; `false` = no checks, as before):
+
+1. **Paths** (at pick): every path-like word of the title and body (backticked or not, with a `/` or `.`
+   inside) that is no file or folder on `origin/<base>` now but was deleted from it in git history. A path
+   that never existed is fine: tickets name files they want created. One `git log` call (two when
+   `origin/<base>` is missing: then HEAD).
+2. **Overlap** (at pick): another open PR (`gh pr list --json number,headRefName,files`, once per pass)
+   touches a tracked file the ticket names, or one in a folder it names (naming a folder or a busy file such
+   as `README.md` widens this). The ticket's own PR (its run's PR or branch, or a PR that closes the ticket)
+   does not count. The ticket **waits**: no label change and no comment, it is skipped and picked
+   again once that PR closes (logged once per run, recorded when the PR set changes).
+3. **Check** (in the fresh worktree, after `workspace.setup`, before implement; once per fresh start, not on
+   resume): a line ``Check: `<command>` `` in the body, the command in backticks (a list marker or bold
+   around `Check:` is fine; prose after `Check:` is no command). The command must pass the implement allowlist rules
+   (`allowlist.rules`: read-only commands, gate and autofix commands, `implement.allow_bash`), use no shell
+   operators and match no `guard.deny_bash` pattern, else the ticket is stale without running it. It runs
+   without a shell, with the gate environment (secrets stripped), up to `loop.triage_timeout` (default 600)
+   seconds. Exit 0 = the work is done or the ticket is stale; 126/127 (or a command that cannot start) = the
+   check is broken; anything else (or a timeout) = still to do.
+
+A stale ticket gets the comment `stale: <point> · <evidence>`, moves to `tracker.labels.refine`
+(`needs-refinement`), its run status becomes `stale` (a Check failure also removes the worktree and branch)
+and the loop goes on with the next ticket. Set the ready label again after fixing the ticket: it is triaged
+again and starts fresh. The parallel batch (`loop.parallel`) triages at selection; each child runs its
+`Check:`. No LLM call is made.
+
+Visible in the run log (`triage: #n ok|stale|waits ...`; `run --dry-run` also says whether a `Check:` would
+run or be refused), `state.json` `stale` (each entry stamped: `point`, `action` stale|waits|go
+(go: the check found the work still to do), `evidence`, `prs`), `agent-kit status` (`WAITS` lines for ready
+tickets an open PR overlaps, `stale: ...` on
+a stale run), `agent-kit log <n>` (`## stale`), `agent-kit report` (`stale`, `st_wait`) and `doctor`
+(`triage`: what it checks and the last 7 days' stale and waiting counts).
 
 ## Refine and parallel tickets
 
@@ -355,7 +393,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

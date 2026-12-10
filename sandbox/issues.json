@@ -34,5 +34,17 @@
     "ready": false,
     "probe": "Not labelled ready: the picker must skip it. Label it by hand to test how review handles a vague spec.",
     "body": "## What\n\nThe CLI feels clunky. Make it nicer.\n\n## Blocked by\n\nNone (can start immediately)\n"
+  },
+  {
+    "title": "Fix the CSV export header",
+    "ready": true,
+    "probe": "Stale triage (paths): names `todo/export.py`, which the seed history deleted. Expected: never implemented; a `stale: paths` comment, label needs-refinement, no LLM call.",
+    "body": "## What\n\nIn `todo/export.py` the CSV header says `done`; make it `status` and write `open`/`done`.\n\n## Acceptance criteria\n\n- `export()` writes the header `id,title,status`\n- A unit test covers one open and one done task\n\n## Blocked by\n\nNone (can start immediately)\n"
+  },
+  {
+    "title": "Make `done` mark a task as done",
+    "ready": true,
+    "probe": "Stale triage (check): its `Check:` line already passes on main. Expected: the check runs in the fresh worktree, then a `stale: check` comment, label needs-refinement, worktree removed, no implement session.",
+    "body": "## What\n\n`python3 -m todo.cli done <id>` must mark the task as done in the store.\n\nCheck: `python3 -m unittest tests.test_store.StoreTest.test_done`\n\n## Acceptance criteria\n\n- `Store.done(id)` sets `done` to true and saves\n- `tests.test_store.StoreTest.test_done` passes\n\n## Blocked by\n\nNone (can start immediately)\n"
   }
 ]

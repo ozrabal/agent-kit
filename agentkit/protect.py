@@ -51,9 +51,14 @@ def reason(rel, patterns, files, allowed):
     return why
 
 
+def path_words(text):
+    """The path-like words of a text (a `/` or `.` inside), normalized."""
+    return {posixpath.normpath(w) for w in _PATH_WORD.findall(text or "")}
+
+
 def named(text, patterns, files):
     """The protected paths (guard.protected or gate files) that the ticket text names exactly, sorted."""
-    words = {posixpath.normpath(w) for w in _PATH_WORD.findall(text or "")}
+    words = path_words(text)
     words |= {f for f in files if re.search(rf"(?<![\w./-]){re.escape(f)}(?![\w/-]|\.\w)", text or "")}
     return sorted(w for w in words if reason(w, patterns, files, []))
 

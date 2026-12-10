@@ -16,8 +16,9 @@ REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "revie
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
+STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 MONEY = ("usd", "review_usd", "triage_usd", "refine_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL,
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -70,13 +71,18 @@ def parallel_counts(state):
             "lock_busy": events.count("busy")}
 
 
+def stale_counts(state):
+    acts = [x.get("action") for x in state.get("stale") or []]
+    return {"stale": 1 if "stale" in acts else 0, "stale_waits": acts.count("waits")}
+
+
 def newer(rows, since):
     """Rows (cost, hook log) at or after since (unix ts); all of them when since is None."""
     return [r for r in rows if since is None or (r.get("ts") or 0) >= since]
 
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
-                 "overrides")  # state.json lists whose entries carry a ts
+                 "overrides", "stale")  # state.json lists whose entries carry a ts
 STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap")  # one dict with a ts, the last recorded
 
 
@@ -116,6 +122,7 @@ def collect(runs_dir, since=None):
         row.update(follow_counts(state, calls))
         row.update(refine_counts(state, calls))
         row.update(parallel_counts(state))
+        row.update(stale_counts(state))
         row.update(hook_counts(hook_rows, state))
         row.update({t: sum(c.get(t) or 0 for c in calls) for t in TOKENS})
         rows.append(row)
@@ -129,7 +136,7 @@ COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "
            ("rv_cache_r", "review_cache_r"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
-           ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("gates", "gates"), ("tdd", "tdd"),
+           ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
            ("hooks", "hook_calls"), ("edit_blk", "edit_blocks"), ("stop_blk", "stop_blocks"), ("guard_blk", "guard_blocks"), ("gates_blk", "gates_blocks"), ("hook_err", "hook_errors"), *((t, t) for t in TOKENS)]
 
 
@@ -219,7 +226,22 @@ def run_lines(state, labels=None):
     follow += [f"restart: abandoned PR, started fresh on {state.get('branch') or 'a new branch'}" if o["was"] == "abandoned"
                else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
                     f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
-    return lines + (["## follow-up", *follow] if follow else []) + refine_lines(state) + parallel_lines(state)
+    return lines + stale_lines(state) + (["## follow-up", *follow] if follow else []) + refine_lines(state) \
+        + parallel_lines(state)
+
+
+def stale_lines(state):
+    """`agent-kit log`: every triage result (loop.triage) in order."""
+    rows = [f"{x['action']} ({x['point']}): {x['evidence']}" for x in state.get("stale") or []]
+    return ["## stale", *rows] if rows else []
+
+
+def stale_note(state, labels):
+    """`agent-kit status` for a run found stale (an abandoned one: since it was abandoned): the last stale result."""
+    since = (state.get("abandoned") or {}).get("ts") or 0 if state.get("status") == "abandoned" else 0
+    last = next((x for x in reversed(state.get("stale") or []) if x["action"] == "stale" and (x.get("ts") or 0) >= since),
+                None)
+    return f"stale: {last['point']} · {last['evidence']}; labelled {labels['refine']}" if last else ""
 
 
 def refine_note(state):

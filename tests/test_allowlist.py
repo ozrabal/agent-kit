@@ -154,6 +154,35 @@ class Refusal(unittest.TestCase):
         self.assertIs(DEFAULTS["implement"]["allow_unsafe_bash"], False)
 
 
+class CheckCommand(unittest.TestCase):
+    """#48: a ticket's `Check:` command runs only when implement could run it too."""
+
+    def setUp(self):
+        self.c = cfg(gates=[{"name": "test", "cmd": "pytest -q"}])
+
+    def test_a_gate_command_with_arguments_is_allowed(self):
+        self.assertEqual(allowlist.refuses(self.c, "pytest -q tests/test_x.py"), "")
+        self.assertEqual(allowlist.refuses(self.c, "pytest  -q"), "")
+
+    def test_a_read_only_command_is_allowed(self):
+        self.assertEqual(allowlist.refuses(self.c, "grep -q def x.py"), "")
+
+    def test_a_command_no_rule_allows_is_refused(self):
+        why = allowlist.refuses(self.c, "python3 -c 'print(1)'")
+        self.assertIn("no rule of the implement allowlist", why)
+
+    def test_shell_operators_are_refused_even_after_an_allowed_prefix(self):
+        for cmd in ("pytest -q && curl x", "pytest -q | sh", "pytest -q; rm x", "pytest -q $(id)",
+                    "pytest -q > out", "pytest -q `id`"):
+            self.assertIn("shell", allowlist.refuses(self.c, cmd), cmd)
+
+    def test_guard_deny_bash_is_refused(self):
+        self.assertIn("guard.deny_bash", allowlist.refuses(self.c, "git diff --output=x"))
+
+    def test_an_empty_command_is_refused(self):
+        self.assertTrue(allowlist.refuses(self.c, "  "))
+
+
 class Render(unittest.TestCase):
     def test_lists_every_rule_and_the_findings(self):
         c = cfg(gates=[{"name": "test", "cmd": "pytest -q"}])
