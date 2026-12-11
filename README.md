@@ -501,7 +501,7 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   (`CLAUDE_CODE_SESSION_ID`), or by the run key when there is none; outside a run it logs nothing.
   `agent-kit run` prints each call live during implement and fix sessions (review edits nothing),
   `agent-kit log <n> [step]` lists a ticket's calls under `## hooks` (matched by Claude session id),
-  `agent-kit report` counts them per ticket (`hooks`: all rows incl. `gates`, `edit_blk`, `stop_blk`, `guard_blk`, `gates_blk`, `hook_err`) and
+  `agent-kit report` counts them per ticket (`hooks`: all rows incl. `gates`, `edit_blk`, `stop_blk`, `guard_blk`, `gates_blk`, `repeat_blk`, `hook_err`) and
   `doctor` warns about hook errors in the last `hooks.error_window_hours` (default `24`).
 - `guard.*`: a PreToolUse scope guard (`agent-kit hook guard`). During a loop run (a run whose
   worktree is the session's checkout and that is still implementing or fixing) it blocks
@@ -517,6 +517,16 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   to use `agent-kit kb context` into Claude's context; in a run it prints nothing (the prompt has
   the pack). `subagent-start` (SubagentStart, which can add context but not block): gives every
   sub-agent the run's `context.md`, or the digest outside a run, as `additionalContext`.
+- `repeat` (PostToolUseFailure, all tools): stops the agent from retrying the same failing call.
+  Each failed call is hashed (tool name + input; for Bash the free-text `description` is dropped and
+  whitespace in `command` collapsed, other tools count as given); only the hashes and times are kept,
+  per Claude session, in `.agent/hook-state.json` (never the command text; updates are locked, as
+  parallel tool calls fail at once). From the `hooks.repeat_limit`-th (default `3`; `0` or less turns it off) identical failure within 10 minutes, Claude gets `additionalContext` telling it to
+  stop retrying and diagnose the cause first. A different input has its own count. Each call is a
+  `repeat` row with `tool`, `hash` (12 chars) and `count` (`block` when the message was sent): `agent-kit
+  run` and `log <n>` show `hook repeat Bash: BLOCK x3`, `report` counts `repeat_blk`, and `doctor`
+  (`repeated failures`) warns about any in the last `hooks.error_window_hours`. Installs from before
+  this hook show it as missing in `doctor` (`PostToolUseFailure`): rerun `agent-kit hooks install`.
 - `review.*` decides the review (see Token use): `skip_paths` (default `["*.md", "docs/**",
   "*.txt"]`), `skip_under_lines` (default `0` = never skip by size), `risky_paths` (default `[]`,
   e.g. `["**/auth/**", "**/migrations/**"]`), `light_max_lines` (default `300`). Models:

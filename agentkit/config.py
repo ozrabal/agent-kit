@@ -31,7 +31,8 @@ DEFAULTS = {
     "gates": [],
     "file_gates": [],  # {"name", "match": glob, "cmd": "... {file}", "timeout"}: run by the post-edit hook
     "hooks": {"stop_gate": True, "stop_max_blocks": 2, "file_gate_timeout": 60, "note_chars": 600,
-              "error_window_hours": 24},
+              "error_window_hours": 24,
+              "repeat_limit": 3},  # the n-th identical failed tool call in a session (10 min) gets "stop and diagnose"; 0 = off
     "guard": {  # PreToolUse scope guard; active during a loop run, or always when "always" is true
         "always": False,
         "protected": [".git/**", ".agent/**", ".claude/**", ".github/**", ".husky/**", ".githooks/**"],
@@ -150,7 +151,7 @@ def runs_dir(cfg):
 
 
 def hook_state_path(cfg):
-    """Stop-hook block counters per Claude session (local, gitignored)."""
+    """Per Claude session: Stop-hook block counters (key = session id) and repeat-hook failure hashes (`repeat:<session id>`); local, gitignored."""
     return Path(cfg["_root"]) / ".agent" / "hook-state.json"
 
 

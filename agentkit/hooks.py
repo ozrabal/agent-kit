@@ -5,6 +5,7 @@ a `gates` row when Claude runs `agent-kit gates` itself during a loop run (recor
 Exit 2 blocks (Claude sees the message); anything else is exit 0. A hook never crashes a session:
 an internal error is exit 0 with a short note."""
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import agentenv, config, gates, kb, protect
+from .parallel import flock
 from .util import append_jsonl, log, main_root, read_json, read_jsonl, repo_root, sh, write_json
 
 # Outcomes of a hook call, as logged in .agent/runs/hooks.jsonl.
@@ -89,24 +91,38 @@ def _check(cfg, cwd):
     return gates.run(cfg, cwd)
 
 
+def _state(cfg):
+    state = read_json(config.hook_state_path(cfg), {})
+    return state if isinstance(state, dict) else {}
+
+
+def _update_state(cfg, change):
+    """Apply change(state) to hook-state.json under a lock (hook processes run in parallel: parallel tool
+    calls, sub-agents, a Stop hook running gates); written only when it changed. Returns change's result."""
+    path = config.hook_state_path(cfg)
+    with flock(config.runs_dir(cfg) / "hook-state.lock"):  # runs/ is gitignored on every install
+        state = _state(cfg)
+        before = json.dumps(state, sort_keys=True)
+        result = change(state)
+        if json.dumps(state, sort_keys=True) != before:
+            write_json(path, state)
+    return result
+
+
 def stop(cfg, data, check=_check):
     """Stop: block while gates fail, but at most hooks.stop_max_blocks times in a row per session."""
     h = cfg["hooks"]
     if not h["stop_gate"]:
         return _outcome(SKIP, note="hooks.stop_gate is off")
-    path, sid = config.hook_state_path(cfg), data.get("session_id") or "-"
-    state = read_json(path, {}) or {}
-    blocks = state.get(sid, 0) if data.get("stop_hook_active") else 0
+    sid = data.get("session_id") or "-"
+    blocks = _state(cfg).get(sid, 0) if data.get("stop_hook_active") else 0
     if blocks >= h["stop_max_blocks"]:  # kept until a fresh stop (stop_hook_active false) resets it
         return _outcome(GIVE_UP, blocks=blocks, note=f"gates still fail after {blocks} blocks; letting the session stop")
-    rep = check(cfg, data.get("cwd") or cfg["_root"])
+    rep = check(cfg, data.get("cwd") or cfg["_root"])  # seconds: outside the state lock
     if rep["ok"]:
-        if sid in state:
-            state.pop(sid)
-            write_json(path, state)
+        _update_state(cfg, lambda state: state.pop(sid, None))
         return _outcome(PASS, gates=_gates_row(rep), blocks=0)
-    state[sid] = blocks + 1
-    write_json(path, state)
+    _update_state(cfg, lambda state: state.update({sid: blocks + 1}))
     text = gates.render(rep)
     return _outcome(BLOCK, 2, "Gates fail, fix before finishing:\n" + text,
                     gates=_gates_row(rep), blocks=blocks + 1, note=text)
@@ -209,13 +225,68 @@ def subagent_start(cfg, data):
     return _outcome(PASS, out=out, agent=data.get("agent_type"), note=note)
 
 
+REPEAT_WINDOW = 600  # seconds: identical failures older than this do not count
+REPEAT_KEY = "repeat:"  # hook-state.json key prefix per session (the Stop counters use the bare session id)
+
+
+def call_hash(tool, tool_input):
+    """Hash of tool name + input; the input is never stored. Bash is normalised: its free-text `description`
+    (rewritten on a retry) is dropped and whitespace in `command` collapsed. Other tools count as given."""
+    inp = tool_input or {}
+    if tool == "Bash" and isinstance(inp, dict):
+        inp = {k: v for k, v in inp.items() if k != "description"}
+        if isinstance(inp.get("command"), str):
+            inp["command"] = " ".join(inp["command"].split())
+    return hashlib.sha256(json.dumps([tool, inp], sort_keys=True).encode()).hexdigest()
+
+
+def _times(value, t):
+    """The failure times of one hash within REPEAT_WINDOW of t; anything malformed is dropped."""
+    if not isinstance(value, list):
+        return []
+    return [s for s in value if isinstance(s, (int, float)) and t - s <= REPEAT_WINDOW]
+
+
+def _count_failure(state, key, h, t):
+    """Prune every session's old (or malformed) repeat entries, add this failure; its count in the window."""
+    for k in [k for k in state if k.startswith(REPEAT_KEY)]:
+        kept = {x: _times(ts, t) for x, ts in state[k].items()} if isinstance(state[k], dict) else {}
+        kept = {x: ts for x, ts in kept.items() if ts}
+        if kept:
+            state[k] = kept
+        else:
+            del state[k]
+    times = state.setdefault(key, {}).setdefault(h, [])
+    times.append(t)
+    return len(times)
+
+
+def repeat(cfg, data, now=time.time):
+    """PostToolUseFailure: count identical failed calls per session (hashes only, in hook-state.json); from
+    the hooks.repeat_limit-th within REPEAT_WINDOW on, tell Claude to stop retrying and diagnose."""
+    limit, tool = cfg["hooks"]["repeat_limit"], data.get("tool_name")
+    if limit <= 0:
+        return _outcome(SKIP, tool=tool, note=f"hooks.repeat_limit is {limit}: off")
+    t, h = now(), call_hash(tool, data.get("tool_input"))
+    key = REPEAT_KEY + (data.get("session_id") or "-")
+    count = _update_state(cfg, lambda state: _count_failure(state, key, h, t))
+    row = {"tool": tool, "hash": h[:12], "count": count}
+    if count < limit:
+        return _outcome(PASS, **row)
+    text = (f"agent-kit: this exact {tool} call has failed {count} times in the last "
+            f"{REPEAT_WINDOW // 60} minutes. Stop retrying it. Diagnose the cause first (read the error, check "
+            "the paths, inputs and assumptions), then change the approach.")
+    out = json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": text}})
+    return _outcome(BLOCK, out=out, note=f"same {tool} call failed {count} times: told to diagnose", **row)
+
+
 EVENTS = {"post-edit": post_edit, "stop": stop, "guard": guard, "session-start": session_start,
-          "subagent-start": subagent_start}
+          "subagent-start": subagent_start, "repeat": repeat}
 
 # What `agent-kit hooks install` writes into .claude/settings.json: {Claude event: (matcher, our event)}.
 SETTINGS = {"PostToolUse": ("Edit|Write|MultiEdit", "post-edit"), "Stop": (None, "stop"),
             "PreToolUse": ("|".join(EDIT_TOOLS) + "|Bash", "guard"), "SessionStart": (None, "session-start"),
-            "SubagentStart": (None, "subagent-start")}
+            "SubagentStart": (None, "subagent-start"), "PostToolUseFailure": (None, "repeat")}
 
 
 def command(event):
@@ -281,6 +352,8 @@ def render_row(row, cwd=None):
     head = f"hook {row.get('event')}{' ' + f if f else ''}: {str(row.get('outcome')).upper()}"
     if row.get("event") == "stop" and row.get("outcome") in (BLOCK, GIVE_UP):
         head += f" #{row.get('blocks')}"
+    if row.get("event") == "repeat" and row.get("count"):
+        head += f" x{row['count']}"
     parts = [head] + [f"{g['name']}={'ok' if g['ok'] else 'FAIL'}" for g in row.get("gates") or []]
     line = " ".join(parts) + f" ({row.get('secs')}s)"
     note = (row.get("note") or "").strip().splitlines()

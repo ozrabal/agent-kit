@@ -124,14 +124,27 @@ def check_hook_errors(ctx):
                                    f"{last.get('cwd') or '?'}): {last.get('note')}")]
 
 
+def _recent_blocks(ctx, event, name):
+    """A warning naming the latest BLOCK row of a hook event in the window, else OK."""
+    rows, hours = _recent(ctx, lambda r: r.get("event") == event and r.get("outcome") == hooks.BLOCK)
+    if not rows:
+        return [result(name, True)]
+    last = rows[-1]
+    return [warning(name, f"{len(rows)} in the last {hours}h; latest in {last.get('cwd') or '?'}: "
+                          f"{last.get('note')} (`agent-kit log <issue>` shows the run)")]
+
+
 def check_guard(ctx):
     """Guard denials are not errors, but each one is a session that tried to leave its scope."""
-    denied, hours = _recent(ctx, lambda r: r.get("event") == "guard" and r.get("outcome") == hooks.BLOCK)
-    if not denied:
-        return [result("guard denials", True)]
-    last = denied[-1]
-    return [warning("guard denials", f"{len(denied)} in the last {hours}h; latest in {last.get('cwd') or '?'}: "
-                                     f"{last.get('note')} (`agent-kit log <issue>` shows the run)")]
+    return _recent_blocks(ctx, "guard", "guard denials")
+
+
+def check_repeats(ctx):
+    """Sessions told to stop retrying an identical failing tool call (the repeat hook, hooks.repeat_limit)."""
+    limit = ctx.cfg["hooks"]["repeat_limit"]
+    if limit <= 0:
+        return [info("repeated failures", f"hooks.repeat_limit is {limit}: repeated failed tool calls are not tracked")]
+    return _recent_blocks(ctx, "repeat", "repeated failures")
 
 
 def check_tdd(ctx):
@@ -272,7 +285,7 @@ def check_retro(ctx):
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries,
-          check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_retro]
+          check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 
 class Ctx:
