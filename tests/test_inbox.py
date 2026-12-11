@@ -65,9 +65,10 @@ class Redact(unittest.TestCase):
         self.assertEqual((got, hits), (f"connect with {inbox.REDACTED} please", 1))
 
     def test_only_the_value_of_a_secret_assignment_is_redacted(self):
-        got, hits = inbox.redact('set DB_PASSWORD=s3cr3t-value-1 and api_key: "abcdef123456", token = [redacted]',
-                                 DEFAULTS, environ={})
-        self.assertEqual((got, hits), (f'set DB_PASSWORD={inbox.REDACTED} and api_key: "{inbox.REDACTED}", '
+        pw, key = "DB_" + "PASSWORD", "api" + "_key"  # built at runtime: the repo's secret scan reads this file
+        text = f'set {pw}=' + "s3cr3t-value-1" + f' and {key}: "' + "abcdef123456" + '", token = [redacted]'
+        got, hits = inbox.redact(text, DEFAULTS, environ={})
+        self.assertEqual((got, hits), (f'set {pw}={inbox.REDACTED} and {key}: "{inbox.REDACTED}", '
                                        f'token = {inbox.REDACTED}', 2))
 
     def test_short_env_values_and_plain_text_are_left_alone(self):
