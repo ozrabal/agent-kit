@@ -192,6 +192,15 @@ class Doctor(unittest.TestCase):
         self.assertIn("PreToolUse", hint)
         self.assertIn("SessionStart", hint)
 
+    def test_install_without_the_repeat_hook_names_it(self):
+        from agentkit import hooks
+        s = hooks.merge({})
+        del s["hooks"]["PostToolUseFailure"]
+        self.settings(self.root, s)
+        res = self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]
+        self.assertTrue(res["warn"])
+        self.assertIn("PostToolUseFailure", res["hint"])
+
     def test_recent_guard_denials_warn(self):
         import time
         log = self.root / ".agent" / "runs" / "hooks.jsonl"
@@ -255,6 +264,29 @@ class Doctor(unittest.TestCase):
         self.assertIn("TimeoutExpired: ruff", res["hint"])
         self.assertIn("/wt/7-add", res["hint"])
         self.assertNotIn("old one", res["hint"])
+
+    def test_repeated_failures_warn(self):
+        import time
+        log = self.root / ".agent" / "runs" / "hooks.jsonl"
+        log.parent.mkdir(parents=True)
+        now = int(time.time())
+        rows = [{"ts": now - 90000, "event": "repeat", "outcome": "block", "count": 9, "tool": "Bash"},
+                {"ts": now - 60, "event": "repeat", "outcome": "pass", "count": 1, "tool": "Bash"},
+                {"ts": now - 30, "event": "repeat", "outcome": "block", "count": 4, "tool": "Bash", "cwd": "/wt/7-add",
+                 "note": "same Bash call failed 4 times: told to diagnose"}]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        res = self.results(config(self.root, {}), FakeRun(HEALTHY))["repeated failures"]
+        self.assertTrue(res["warn"])
+        self.assertIn("1 in the last 24h", res["hint"])
+        self.assertIn("/wt/7-add", res["hint"])
+        self.assertIn("failed 4 times", res["hint"])
+
+    def test_repeated_failures_ok_or_off(self):
+        res = self.results(config(self.root, {}), FakeRun(HEALTHY))["repeated failures"]
+        self.assertEqual((res["ok"], res["warn"]), (True, False))
+        cfg = config(self.root, {})
+        cfg["hooks"]["repeat_limit"] = 0
+        self.assertIn("repeat_limit is 0", self.results(cfg, FakeRun(HEALTHY))["repeated failures"]["hint"])
 
     def test_hook_error_window_from_config(self):
         import time

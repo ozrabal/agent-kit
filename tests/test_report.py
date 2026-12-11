@@ -157,6 +157,14 @@ class Report(unittest.TestCase):
         [a] = report.collect(self.runs)["rows"]
         self.assertEqual((a["hook_calls"], a["guard_blocks"]), (2, 1))
 
+    def test_repeat_blocks_counted(self):
+        make_run(self.runs, 5, {"status": "pr_open", "ws": "/wt/5"}, [call("implement", 1.0)])
+        hook = [{"event": "repeat", "outcome": "pass", "cwd": "/wt/5", "count": 2},
+                {"event": "repeat", "outcome": "block", "cwd": "/wt/5", "count": 3}]
+        (self.runs / "hooks.jsonl").write_text("".join(json.dumps(r) + "\n" for r in hook))
+        [a] = report.collect(self.runs)["rows"]
+        self.assertEqual((a["hook_calls"], a["repeat_blocks"]), (2, 1))
+
     def test_hook_calls_matched_by_session_when_tickets_share_a_folder(self):
         make_run(self.runs, 7, {"status": "pr_open", "ws": "/repo", "sessions": [{"step": "implement", "id": "a"}]},
                  [call("implement", 1.0)])
@@ -193,10 +201,10 @@ class Report(unittest.TestCase):
         lines = report.render(report.collect(self.runs)).splitlines()
         self.assertEqual(lines[0].split(), ["ticket", "status", "usd", "capped", "calls", "fix", "review", "escal", "rv_skip", "rv_light", "rv_full",
                                         "rv_usd", "rv_in", "rv_cache_r", "polls", "triaged", "tr_usd", "cm_fix", "ci_fix", "human", "rf_chk", "rf_fail", "rf_prop", "rf_usd", "rf_appl", "rf_split", "par", "lk_stale", "lk_busy", "stale", "st_wait", "gates", "tdd", "hooks",
-                                            "edit_blk", "stop_blk", "guard_blk", "gates_blk", "hook_err", "in", "cache_r", "out"])
-        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0",
+                                            "edit_blk", "stop_blk", "guard_blk", "gates_blk", "repeat_blk", "hook_err", "in", "cache_r", "out"])
+        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0", "0",
                                             "1000", "0", "20"])
-        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
+        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
 
     def test_review_decisions_and_review_cost(self):
         def rv(tier):

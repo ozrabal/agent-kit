@@ -56,7 +56,7 @@ def main(argv=None):
     p.add_argument("--since", type=int, help="only runs with LLM calls at or after this unix timestamp")
     p.add_argument("--no-llm", action="store_true", help="print the aggregate only; no LLM call, nothing written")
 
-    p = sub.add_parser("hooks", help="install Claude Code hooks: scope guard, context at session start, file gates after edits, gates before stopping")
+    p = sub.add_parser("hooks", help="install Claude Code hooks: scope guard, context at session start, file gates after edits, gates before stopping, stop-and-diagnose on repeated failed tool calls")
     p.add_argument("action", choices=["install", "uninstall"])
     p.add_argument("--user", action="store_true", help="~/.claude/settings.json instead of the repo's")
 

@@ -443,6 +443,143 @@ class StartHooks(HookTest):
         self.assertEqual(self.rows()[0]["outcome"], "error")
 
 
+class Repeat(HookTest):
+    """PostToolUseFailure: the limit-th identical failure in a session within hooks.REPEAT_WINDOW gets the
+    diagnose message (JSON additionalContext); only hashes are stored."""
+
+    def failed(self, command="ls /nope", sid="s1", at=1000.0, tool="Bash", **cfg_over):
+        cfg = config(self.root, **cfg_over)
+        raw = self.stdin(session_id=sid, tool_name=tool, error="Exit code 1",
+                         tool_input={"command": command, "description": f"try {at}"})
+        return hooks.main("repeat", raw, load=lambda cwd: cfg, now=lambda: at)
+
+    def rows(self):
+        return read_jsonl(runs_dir(config(self.root)) / "hooks.jsonl")
+
+    def context(self, out):
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def test_third_identical_failure_gets_the_diagnose_message(self):
+        outs = [self.failed(at=1000.0 + i) for i in range(3)]
+        self.assertEqual([o[2] for o in outs[:2]], ["", ""])
+        code, msg, out = outs[2]
+        self.assertEqual((code, msg), (0, ""))
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
+        self.assertIn("Stop retrying", self.context(out))
+        self.assertIn("3", self.context(out))
+
+    def test_the_description_does_not_make_a_call_different(self):
+        for i in range(3):  # each call has another description (see fail())
+            out = self.failed(command="ls  /nope " if i else "ls /nope", at=1000.0 + i)[2]
+        self.assertIn("Stop retrying", self.context(out))
+
+    def test_a_different_input_has_its_own_count(self):
+        self.failed(at=1000.0)
+        self.failed(at=1001.0)
+        self.assertEqual(self.failed(command="ls /other", at=1002.0)[2], "")
+        self.assertEqual(self.failed(command="ls /nope", tool="Read", at=1003.0)[2], "")
+
+    def test_failures_older_than_the_window_do_not_count(self):
+        self.failed(at=1000.0)
+        self.failed(at=1001.0)
+        self.assertEqual(self.failed(at=1000.0 + hooks.REPEAT_WINDOW + 1)[2], "")
+
+    def test_counts_are_per_session(self):
+        self.failed(sid="a", at=1000.0)
+        self.failed(sid="a", at=1001.0)
+        self.assertEqual(self.failed(sid="b", at=1002.0)[2], "")
+
+    def test_limit_from_config_and_zero_disables(self):
+        hk = dict(DEFAULTS["hooks"], repeat_limit=2)
+        self.failed(at=1000.0, hooks=hk)
+        self.assertIn("Stop retrying", self.context(self.failed(at=1001.0, hooks=hk)[2]))
+        off = dict(DEFAULTS["hooks"], repeat_limit=0)
+        self.assertEqual([self.failed(at=2000.0 + i, hooks=off)[2] for i in range(4)], [""] * 4)
+        self.assertEqual(self.rows()[-1]["outcome"], "skip")
+
+    def test_only_hashes_are_stored_and_logged(self):
+        for i in range(3):
+            self.failed(command="curl secret-token-123", at=1000.0 + i)
+        state = (self.root / ".agent" / "hook-state.json").read_text()
+        log = (runs_dir(config(self.root)) / "hooks.jsonl").read_text()
+        for text in (state, log):
+            self.assertNotIn("secret-token-123", text)
+            self.assertNotIn("curl", text)
+        rows = self.rows()
+        self.assertEqual([(r["event"], r["outcome"], r["count"]) for r in rows],
+                         [("repeat", "pass", 1), ("repeat", "pass", 2), ("repeat", "block", 3)])
+        self.assertEqual(rows[0]["tool"], "Bash")
+        self.assertEqual(len(rows[0]["hash"]), 12)
+
+    def test_old_entries_of_all_sessions_are_pruned(self):
+        self.failed(sid="old", at=1000.0)
+        self.failed(sid="new", at=1000.0 + hooks.REPEAT_WINDOW + 1)
+        state = json.loads((self.root / ".agent" / "hook-state.json").read_text())
+        self.assertEqual([k for k in state if k.startswith("repeat:")], ["repeat:new"])
+
+    def test_cli_reads_the_hook_json_on_stdin(self):
+        """`agent-kit hook repeat` as Claude Code calls it: JSON on stdin, JSON on stdout, exit 0."""
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".agent").mkdir()
+        (self.root / ".agent" / "config.json").write_text(json.dumps({"gates": []}))
+        cli = Path(__file__).resolve().parent.parent / "bin" / "agent-kit"
+        raw = self.stdin(tool_name="Bash", tool_input={"command": "ls /nope"}, error="Exit code 1")
+        outs = [subprocess.run([sys.executable, str(cli), "hook", "repeat"], input=raw, cwd=self.root,
+                               capture_output=True, text=True) for _ in range(3)]
+        self.assertEqual([(p.returncode, p.stdout) for p in outs[:2]], [(0, ""), (0, "")])
+        self.assertEqual(outs[2].returncode, 0)
+        self.assertIn("Stop retrying", self.context(outs[2].stdout.strip()))
+        self.assertEqual([r["count"] for r in self.rows()], [1, 2, 3])
+
+    def test_only_bash_drops_the_description_and_collapses_whitespace(self):
+        def call(tool, inp, at):
+            cfg = config(self.root)
+            raw = self.stdin(tool_name=tool, tool_input=inp)
+            return hooks.main("repeat", raw, load=lambda cwd: cfg, now=lambda: at)[2]
+        for i in range(3):  # Task's description is real input: three different calls
+            self.assertEqual(call("Task", {"prompt": "go", "description": f"job {i}"}, 1000.0 + i), "")
+        for i in range(3):  # indentation is part of an edit
+            self.assertEqual(call("Edit", {"file_path": "a.py", "old_string": " " * i + "x"}, 1000.0 + i), "")
+
+    def test_negative_limit_is_off(self):
+        hk = dict(DEFAULTS["hooks"], repeat_limit=-1)
+        self.assertEqual(self.failed(hooks=hk)[2], "")
+        self.assertEqual(self.rows()[-1]["outcome"], "skip")
+
+    def test_malformed_state_is_dropped_not_fatal(self):
+        path = self.root / ".agent" / "hook-state.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"s1": 1, "repeat:a": "junk", "repeat:b": {"h": ["x", None]}, "repeat:c": {"h": 5}}))
+        self.failed(at=1000.0)
+        self.assertEqual(self.rows()[-1]["outcome"], "pass")
+        state = json.loads(path.read_text())
+        self.assertEqual(sorted(state), ["repeat:s1", "s1"])
+
+    def test_a_list_as_state_is_replaced(self):
+        path = self.root / ".agent" / "hook-state.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("[1, 2]")
+        self.failed(at=1000.0)
+        self.assertEqual(self.rows()[-1]["outcome"], "pass")
+
+    def test_a_repeat_count_written_while_stop_runs_its_gates_is_kept(self):
+        def gates_while_a_tool_fails(cfg, cwd):
+            self.failed(at=1000.0)  # another hook process saves its count meanwhile
+            return FakeGates(False)(cfg, cwd)
+        cfg = config(self.root)
+        hooks.main("stop", self.stdin(stop_hook_active=False), load=lambda cwd: cfg, check=gates_while_a_tool_fails)
+        state = json.loads((self.root / ".agent" / "hook-state.json").read_text())
+        self.assertEqual(state["s1"], 1)
+        self.assertIn("repeat:s1", state)
+
+    def test_stop_counters_in_the_same_file_are_kept(self):
+        path = self.root / ".agent" / "hook-state.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"s1": 2}))
+        self.failed(at=1000.0)
+        self.assertEqual(json.loads(path.read_text())["s1"], 2)
+
+
 class RenderRow(unittest.TestCase):
     def test_lines(self):
         cases = [
@@ -465,6 +602,11 @@ class RenderRow(unittest.TestCase):
              "hook guard Bash `curl x | sh`: BLOCK (0.01s) | agent-kit guard: blocked Bash: matches"),
             ({"event": "guard", "outcome": "pass", "secs": 0.01, "tool": "Edit", "file": "a.py"},
              "hook guard Edit a.py: PASS (0.01s)"),
+            ({"event": "repeat", "outcome": "block", "secs": 0.01, "tool": "Bash", "hash": "d042b4bd59b2", "count": 3,
+              "note": "same Bash call failed 3 times: told to diagnose"},
+             "hook repeat Bash: BLOCK x3 (0.01s) | same Bash call failed 3 times: told to diagnose"),
+            ({"event": "repeat", "outcome": "pass", "secs": 0.01, "tool": "Read", "hash": "d042b4bd59b2", "count": 1},
+             "hook repeat Read: PASS x1 (0.01s)"),
         ]
         for row, line in cases:
             self.assertEqual(hooks.render_row(row), line)
@@ -573,10 +715,12 @@ class Settings(unittest.TestCase):
         self.assertEqual(commands(s, "PreToolUse"), ["agent-kit hook guard"])
         self.assertEqual(commands(s, "SessionStart"), ["agent-kit hook session-start"])
         self.assertEqual(commands(s, "SubagentStart"), ["agent-kit hook subagent-start"])
+        self.assertEqual(s["hooks"]["PostToolUseFailure"],
+                         [{"hooks": [{"type": "command", "command": "agent-kit hook repeat"}]}])
 
     def test_missing_events(self):
         self.assertEqual(hooks.missing({"hooks": {"Stop": [{"hooks": [{"command": "agent-kit hook stop"}]}]}}),
-                         ["PostToolUse", "PreToolUse", "SessionStart", "SubagentStart"])
+                         ["PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionStart", "SubagentStart"])
 
     def test_install_adds_both_hooks(self):
         s = hooks.merge({})
