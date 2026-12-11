@@ -119,6 +119,8 @@ DEFAULTS = {
         "batch_chars": 40000,
         "context_chars": 12000,
         "context_files": 12,
+        "inbox": True,  # learned lessons wait in <dir>/inbox/ for `kb promote`; false = straight into gotchas/conventions
+        "inbox_days": 14,  # doctor warns about inbox lessons older than this
     },
 }
 

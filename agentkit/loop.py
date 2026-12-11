@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, kb, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
+from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
 from .config import FIXING_REVIEW, IMPLEMENTING, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, sh, slug, write_atomic, write_json
@@ -1085,14 +1085,16 @@ class Loop:
                            *_pathspec_excludes(c["review"]["exclude"])], cwd=ws)
             files = "\n".join(f"- `{p}` (+{a} -{d})" for a, d, p in
                               (l.split("\t") for l in numstat.splitlines() if l.count("\t") == 2))
-            kb.write_ticket(c, ws, key, issue["title"].split(":", 1)[-1].strip(), n, impl["summary"], files, lessons)
-            items = [("gotchas", l, key) for l in lessons]
-            for rv in reviews:
-                items += [(x["kind"], x["text"], key) for x in rv.get("lessons", [])]
-            added = kb.add_lessons(c, ws, items)
+            kb.write_ticket(c, ws, key, issue["title"].split(":", 1)[-1].strip(), n, impl["summary"], files,
+                            inbox.ticket_lessons(c, lessons, self.environ))
+            items = [{"kind": "gotcha", "text": l, "key": key, "step": "implement"} for l in lessons]
+            for i, rv in enumerate(reviews, 1):
+                items += [{"kind": x["kind"], "text": x["text"], "key": key, "step": f"review-{i}"}
+                          for x in rv.get("lessons", [])]
+            run.set(lessons=inbox.learn(c, ws, items, environ=self.environ))
             kb.update(c, ws, cost_log=run.cost_log, claude=self._summarizer(run))
             self._commit(ws, f"{key}: update knowledge base")
-            log(f"kb: ticket note written, {added} lessons added")
+            log("kb: ticket note written")
         with self._git_lock():
             sh(["git", "push", "-u", self.remote, run["branch"]], cwd=ws)
         body = self._pr_body(issue, impl, run, failure)
