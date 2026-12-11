@@ -1,6 +1,7 @@
 """agent-kit retro: learn from past runs. The script aggregates repeated gate errors, review findings
 and permission denials across .agent/runs/<n>/; one lean LLM call (unless --no-llm) turns the
-aggregate into proposed rules and gotchas, written to the working tree for a human to commit."""
+aggregate into proposed rules and gotchas, written to the knowledge-base inbox (or, with kb.inbox off, the
+working tree) for a human to review."""
 import json
 import posixpath
 import re
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import kb, llm, report
+from . import inbox, kb, llm, report
 from .config import DEFAULTS, RETRO_COST_LOG, RETRO_LOG, runs_dir, unknown_keys
 from .kb import similar
 from .llm import cost_by_step
@@ -273,12 +274,6 @@ def llm_input(aggregate_text, known, cfg):
                                           known=clip(known, cfg["retro"]["known_chars"]) or "(none recorded)")
 
 
-def rule_text(rule):
-    """A proposed rule as a .knowledge/rules/*.md file (paths and summary in the frontmatter)."""
-    return (f"---\npaths: {json.dumps(list(rule.get('paths') or []))}\nsummary: {json.dumps(one_line(rule.get('summary')), ensure_ascii=False)}\n"
-            f"---\n\n{str(rule.get('text') or '').strip()}\n")
-
-
 def plan_rules(proposed, existing):
     """Which proposed rules to write: ([(file stem, rule)], [(summary, why skipped)]). Never overwrites:
     a taken name (retro-<slug of the summary>) or a summary like an existing rule's with the same paths is skipped."""
@@ -317,9 +312,16 @@ def config_lines(suggestions, defaults):
             for s in suggestions]
 
 
+def _pending_rules(cfg, cwd):
+    """Rule lessons waiting in the inbox, shaped like kb.load_rules entries."""
+    return [{"name": x.get("name") or "", "paths": x.get("paths") or [], "summary": x.get("summary") or ""}
+            for x in inbox.pending(cfg, cwd) if x["kind"] == "rule"]
+
+
 def _known_lessons(cfg, cwd):
-    """The rules, gotchas and conventions the knowledge base already has, one line each."""
-    lines = [f"- {r['summary']} ({', '.join(r['paths']) or 'everywhere'})" for r in kb.load_rules(cfg, cwd)]
+    """The rules, gotchas and conventions the knowledge base already has, one line each. Inbox lessons are
+    unreviewed, so they never go to the LLM: the duplicate checks skip them instead."""
+    lines = [f"- {r['summary']} ({kb.where(r['paths'])})" for r in kb.load_rules(cfg, cwd)]
     for name in ("gotchas.md", "conventions.md"):
         f = kb.kdir(cfg, cwd) / name
         if f.exists():
@@ -342,13 +344,16 @@ def _untracked(cwd, paths):
 
 def _write(cfg, cwd, res):
     """Proposed rules and gotchas into the working tree (never committed). Returns (lines, row fields)."""
+    res, redacted = _redacted(cfg, res)  # before plan_rules: rule names are made from summaries
+    if cfg["kb"]["inbox"]:
+        return _to_inbox(cfg, cwd, res, redacted)
     d, kd = kb.kdir(cfg, cwd), cfg["kb"]["dir"]
     write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd))
     lines, touched = ["", "## Proposed rules"], [f"{kd}/rules/{name}.md" for name, _ in write]
     for name, r in write:
         (d / "rules").mkdir(parents=True, exist_ok=True)
-        (d / "rules" / f"{name}.md").write_text(rule_text(r))
-        lines.append(f"- wrote {kd}/rules/{name}.md: {r['summary']} ({', '.join(r.get('paths') or []) or 'everywhere'})")
+        (d / "rules" / f"{name}.md").write_text(kb.rule_text(r))
+        lines.append(f"- wrote {kd}/rules/{name}.md: {r['summary']} ({kb.where(r.get('paths'))})")
     lines += [f"- skipped {summary}: {why}" for summary, why in skipped]
     if write:
         kb.write_digest(cfg, cwd)
@@ -362,7 +367,49 @@ def _write(cfg, cwd, res):
     stat = out(["git", "diff", "--stat", "--", kd], cwd=cwd)
     lines += ["", "## Changes (review, then commit them yourself)", *([stat] if stat else []),
               *[f"untracked: {p}" for p in _untracked(cwd, touched)]]
+    if redacted:
+        lines.append(f"redacted {plural(redacted, 'secret-like string')}")
     return lines, {"rules": [n for n, _ in write], "rules_skipped": len(skipped), "gotchas": added,
+                   "redacted": redacted, "config": len(res.get("config") or [])}
+
+
+def _redacted(cfg, res):
+    """The proposal with secrets redacted in summaries, texts, paths and gotchas. Returns (res, hits)."""
+    hits = 0
+
+    def red(t):
+        nonlocal hits
+        t, n = inbox.redact(str(t or ""), cfg)
+        hits += n
+        return t
+    rules = [{**r, "summary": red(r.get("summary")), "text": red(r.get("text")),
+              "paths": [red(p) for p in r.get("paths") or []]} for r in res.get("rules") or []]
+    return {**res, "rules": rules, "gotchas": [red(g) for g in res.get("gotchas") or []]}, hits
+
+
+def _to_inbox(cfg, cwd, res, redacted):
+    """kb.inbox: the (redacted) proposed rules and gotchas as inbox lessons (never in a context pack until
+    promoted)."""
+    kd = cfg["kb"]["dir"]
+    write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd) + _pending_rules(cfg, cwd))
+    gotchas = [g for g in res.get("gotchas") or [] if str(g).strip()]
+    items = [{"kind": "rule", "key": "retro", "step": "retro", "name": name, "paths": r.get("paths") or [],
+              "summary": r["summary"], "text": r.get("text")} for name, r in write]
+    items += [{"kind": "gotcha", "key": "retro", "step": "retro", "text": g} for g in gotchas]
+    got = inbox.write(cfg, cwd, items)
+    written = got["lessons"]
+    rules = [x["name"] for x in written if x["kind"] == "rule"]
+    n_gotchas = len(written) - len(rules)
+    lines = ["", "## Proposed rules"]
+    lines += [f"- inbox: {kd}/{kb.INBOX}/{x['file']}: {x['summary']} ({kb.where(x.get('paths'))})"
+              for x in written if x["kind"] == "rule"]
+    lines += [f"- skipped {summary}: {why}" for summary, why in skipped]
+    lines += [f"gotchas: {n_gotchas} to the inbox, {len(gotchas) - n_gotchas} already known"]
+    lines += ["", "## Config suggestions (not applied)", *(config_lines(res.get("config") or [], DEFAULTS) or ["(none)"])]
+    lines += ["", "## Inbox (review them: `agent-kit kb inbox`, then `kb promote <file>` or `kb reject <file>`)",
+              *[f"untracked: {p}" for p in _untracked(cwd, [f"{kd}/{kb.INBOX}/{x['file']}" for x in written])]]
+    return lines, {"rules": rules, "rules_skipped": len(skipped) + len(write) - len(rules), "gotchas": n_gotchas,
+                   "inbox": len(written), "redacted": redacted + got["redacted"],
                    "config": len(res.get("config") or [])}
 
 
@@ -374,7 +421,7 @@ def scan(cfg, since=None):
 
 def run(cfg, cwd, since=None, use_llm=True, claude=None):
     """agent-kit retro: print the aggregate; unless use_llm is False or nothing repeats, one lean LLM call
-    proposes rules and gotchas, written to the working tree. Every run appends a row to .agent/runs/retro.jsonl.
+    proposes rules and gotchas, written to the inbox (kb.inbox) or the working tree. Every run appends a row to .agent/runs/retro.jsonl.
     Returns (exit code, text to print)."""
     runs, agg = runs_dir(cfg), scan(cfg, since)
     report_text = render(agg)
@@ -411,5 +458,8 @@ def run(cfg, cwd, since=None, use_llm=True, claude=None):
         return done(1, "error", f"LLM call failed, nothing written: {failed}")
     lines, wrote = _write(cfg, cwd, res)
     row.update(wrote)
+    if cfg["kb"]["inbox"]:
+        return done(0, "llm", f"LLM ${row['usd']}: {len(wrote['rules'])} rules ({wrote['rules_skipped']} skipped) and "
+                              f"{wrote['gotchas']} gotchas to the inbox, {wrote['config']} config suggestions", lines)
     return done(0, "llm", f"LLM ${row['usd']}: {len(wrote['rules'])} rules written ({wrote['rules_skipped']} skipped), "
                           f"{wrote['gotchas']} gotchas added, {wrote['config']} config suggestions", lines)

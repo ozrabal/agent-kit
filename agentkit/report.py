@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import spend
+from . import inbox, spend
 from .followup import poll_text
 from .llm import step_kind
 from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
@@ -84,7 +84,7 @@ def newer(rows, since):
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
                  "overrides", "stale")  # state.json lists whose entries carry a ts
-STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap")  # one dict with a ts, the last recorded
+STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons")  # one dict with a ts, the last recorded
 
 
 def since_state(state, since):
@@ -152,6 +152,19 @@ def retro_line(runs_dir):
             f"{sum(len(r.get('rules') or []) for r in rows)} rules and {sum(r.get('gotchas') or 0 for r in rows)} "
             f"gotchas proposed; last {when} ({last.get('mode')}: {len(last.get('rules') or [])} rules, "
             f"{last.get('gotchas') or 0} gotchas, {last.get('config') or 0} config)")
+
+
+def inbox_line(cfg, now=None):
+    """`agent-kit report` footer: learned lessons waiting in the inbox of the main checkout ("" when none)."""
+    o = inbox.overview(cfg, cfg["_root"], now)
+    if not o["count"]:
+        return ""
+    return f"lessons: {o['count']} waiting in {cfg['kb']['dir']}/inbox/ ({inbox.oldest_text(o)}): `agent-kit kb inbox`"
+
+
+def inbox_count(cfg):
+    """`agent-kit report --json` key `inbox`: lessons waiting in the main checkout's inbox."""
+    return inbox.overview(cfg, cfg["_root"])["count"]
 
 
 def retries(runs_dir, since=None):
@@ -228,7 +241,21 @@ def run_lines(state, labels=None):
                else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
                     f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
     return lines + stale_lines(state) + (["## follow-up", *follow] if follow else []) + refine_lines(state) \
-        + parallel_lines(state)
+        + parallel_lines(state) + lessons_lines(state)
+
+
+def lessons_lines(state):
+    """`agent-kit log`: where the ticket's learned lessons went (kb.inbox) and how many secrets were redacted."""
+    x = state.get("lessons")
+    if not x:
+        return []
+    if x.get("mode") == "inbox":
+        line = f"{x['written']} to {x['dir']}/" + (f" ({', '.join(x['files'])})" if x.get("files") else "")
+    else:
+        line = f"{x['written']} added to gotchas/conventions (kb.inbox off)"
+    if x.get("redacted"):
+        line += f"; {plural(x['redacted'], 'secret-like string')} redacted"
+    return ["## lessons", line]
 
 
 def stale_lines(state):

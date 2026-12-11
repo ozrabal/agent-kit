@@ -5,9 +5,9 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, kb, protect, report, retro, scope, spend, tdd, trust
+from . import agentenv, allowlist, hooks, inbox, kb, protect, report, retro, scope, spend, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
-from .util import read_json, read_jsonl, sh
+from .util import plural, read_json, read_jsonl, sh
 
 TOOLS = {
     "git": "install git",
@@ -282,16 +282,32 @@ def check_retro(ctx):
                              f"{len(retro.repeated_denials(agg))} denied tools: run `agent-kit retro`")]
 
 
+def check_inbox(ctx):
+    """Learned lessons waiting in the knowledge-base inbox (never in a context pack until promoted)."""
+    o = inbox.overview(ctx.cfg, ctx.cfg["_root"], ctx.now)
+    direct = "new lessons go straight into gotchas/conventions"
+    if not o["count"]:
+        return [result("inbox", True) if ctx.cfg["kb"]["inbox"] else info("inbox", f"off (kb.inbox false): {direct}")]
+    tail = "" if ctx.cfg["kb"]["inbox"] else f"; kb.inbox is off: {direct}"
+    if o["stale"]:
+        return [warning("inbox", f"{len(o['stale'])} of {plural(o['count'], 'lesson')} waiting longer than "
+                                 f"{ctx.cfg['kb']['inbox_days']} days ({inbox.oldest_text(o)}, {o['oldest_file']}): "
+                                 f"`agent-kit kb inbox`, then promote or reject{tail}")]
+    return [info("inbox", f"{plural(o['count'], 'lesson')} waiting for review ({inbox.oldest_text(o)}): "
+                          f"`agent-kit kb inbox`{tail}")]
+
+
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries,
-          check_knowledge_base, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
+          check_knowledge_base, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 
 class Ctx:
-    def __init__(self, cfg, run, run_gates, user_settings, environ=None):
+    def __init__(self, cfg, run, run_gates, user_settings, environ=None, now=None):
         self.cfg, self.run, self.run_gates, self.user_settings = cfg, run, run_gates, user_settings
         self.environ = environ  # None: os.environ
+        self.now = now  # None: time.time() (checks that look at ages)
 
 
 def check(cfg, run=sh, run_gates=None, user_settings=None):
