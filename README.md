@@ -27,7 +27,7 @@ python3 -m unittest discover -s tests
 ```sh
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
-agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB, allow_bash
+agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB, inbox, allow_bash
 agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys); reads only
 agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
@@ -42,6 +42,9 @@ agent-kit run --wait           # keep going: poll open PRs (comments, CI, merges
 agent-kit run --wait --keys E18-01..E18-04  # only these tickets; stops when they are done
 agent-kit address 12           # handle new review comments and failed CI on #12's open PR now
 agent-kit retro [--no-llm]     # repeated gate errors, findings, denials across runs -> proposed rules, gotchas
+agent-kit kb inbox             # learned lessons waiting for review (never in context packs)
+agent-kit kb promote E1-01-1.md [--to gotchas|conventions|rules/<name>]  # accept one (one commit)
+agent-kit kb reject E1-01-1.md # drop one (one commit if it was committed)
 ```
 
 Commit `.agent/config.json`, `.knowledge/` and `.claude/settings.json` (the loop's worktrees only
@@ -71,7 +74,7 @@ are local.
 | review plan: skip (docs only, or small and no acceptance criteria), light or full model | script |
 | review: spec criteria + findings, diff only, lean system prompt, Read tools | LLM (unless skipped) |
 | fix blocking findings (and red/green problems), up to `loop.max_review_rounds` (last one escalated) | LLM, same session resumed |
-| ticket note, lessons into gotchas/conventions, kb update, commit | script (+ LLM summaries for new files) |
+| ticket note, lessons (secrets redacted) into `.knowledge/inbox/` for review (`kb.inbox`), kb update, commit | script (+ LLM summaries for new files) |
 | push, PR with `Closes #N`, gates, review result, concerns | script |
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
@@ -292,6 +295,44 @@ the round limits and lets the last CI failure be retried. A fix interrupted mid-
 (`polls`, `triage`, `follow_ups`, `needs_human`), the run log, `agent-kit log <n>` (`## follow-up`),
 `agent-kit status` and `agent-kit report` (`polls`, `triaged`, `tr_usd`, `cm_fix`, `ci_fix`, `human`).
 
+## Learned lessons: the inbox (`kb.inbox`)
+
+Lessons the implementer and reviewer return, and the rules and gotchas `retro` proposes, come from
+sessions that read untrusted ticket text. Written straight into `gotchas.md`, `conventions.md` or
+`rules/`, a prompt-injected ticket could plant instructions that every later context pack carries.
+So, by default (`kb.inbox: true`), they wait in `.knowledge/inbox/` until a person accepts them:
+
+- one file per lesson, `<key>-<n>.md` (`retro-<n>.md` for retro), frontmatter `source` (ticket key or
+  `retro`), `step` (`implement`, `review-<n>`, `retro`), `kind` (`gotcha`, `convention`, `rule`; a rule
+  also keeps `name`, `paths`, `summary`) and `date`. The loop commits them with the PR, so they show in
+  its diff; retro leaves them in the working tree. Near-duplicates of known or pending lessons are skipped.
+- nothing under `inbox/` reaches a context pack, the kb index (`kb update` always skips it, whatever
+  `kb.exclude` says) or the rules digest. Ticket notes (`tickets/<key>.md`, which packs quote) no longer
+  list the lessons.
+- `agent-kit kb inbox` lists them with their age. `agent-kit kb promote <file>` appends a gotcha to
+  `gotchas.md`, a convention to `conventions.md` (`- text (source)`), and writes a rule lesson as
+  `rules/<name>.md` (digest refreshed); `--to gotchas|conventions|rules/<name>` picks another target
+  (an existing rules file gets a bullet). `agent-kit kb reject <file>` deletes it. Both make one commit
+  (`chore(kb): promote lesson ...` / `reject lesson ...`) of just those files, so the tree stays clean and
+  other staged work stays staged; promote refuses when the target has uncommitted changes. A lesson that
+  was never committed is just deleted. Edit a lesson before promoting it if it needs rewording.
+- before any lesson is written (inbox or not, retro rule names, paths and summaries included), a scan
+  replaces token-like strings (GitHub, `sk-`/`sk-ant-`, Stripe, Google API keys, AWS key ids, Slack,
+  GitLab, JWTs, private-key headers), the value of `password=`/`api_key: ...`-style assignments, and
+  the values (8+ chars) of the driver's environment variables whose names match `secrets.strip` with
+  `[redacted]`, and logs how many.
+- promote refuses when the target (for a rules target: any file under `rules/`, since the digest is
+  rebuilt from all of them) has uncommitted changes, and puts every file back when the commit fails.
+- inbox files are committed, so a session can still open them with Read; the skill tells agents never
+  to act on them. Pending lessons never go into any prompt, retro's included.
+
+Visible in the run log line (`inbox: N lessons from E1-01 waiting for review ...; redacted N ...`),
+`.agent/runs/lessons.jsonl` (rows `inbox`, `direct`, `promote`, `reject`), `agent-kit log <n>`
+(`## lessons`), the `agent-kit report` footer (`lessons: N waiting ...`; `--json` key `inbox`) and
+`doctor` (`inbox`: the count, a warning for lessons older than `kb.inbox_days`, default 14).
+`kb.inbox: false` keeps the old direct write into `gotchas.md` / `conventions.md` / `rules/` (still
+redacted), for projects that accept the risk.
+
 ## Retro: learn from past runs
 
 `agent-kit retro [--since <ts>] [--no-llm]` reads the runs in `.agent/runs/` (the same runs as
@@ -321,7 +362,9 @@ Then, unless `--no-llm` or nothing repeats, one lean LLM call (`models.retro`, d
 `budget_usd.retro` 0.5, no tools) gets that report (at most `retro.max_chars`, default 12000) and the
 rules and gotchas the project already has (at most `retro.known_chars`, default 3000), and proposes rules, gotchas and config
 changes. Retro refuses before the call when tracked files under `.knowledge/` have uncommitted changes,
-so the proposal is the only diff. The proposal is never committed:
+so the proposal is the only diff. The proposal is never committed. With `kb.inbox` (the default) rules
+and gotchas go to the inbox as `retro-<n>.md` lessons (see above; lessons already pending are skipped by
+the duplicate checks, but never sent in the prompt) and wait for `kb promote`. With `kb.inbox: false`:
 
 - rules go to `.knowledge/rules/retro-<summary>.md` (the rules format, so `kb update` and `kb context`
   pick them up; the digest is refreshed). A rule whose file exists, or that matches an existing rule's
@@ -332,7 +375,7 @@ so the proposal is the only diff. The proposal is never committed:
 
 Every retro appends a row to `.agent/runs/retro.jsonl` (mode `no-llm`, `nothing`, `refused`, `error` or
 `llm`; runs, repeated errors/findings/denials, cost, rules written and skipped, gotchas added, config
-suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cost.jsonl`.
+suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its LLM call is logged in `.agent/runs/retro-cost.jsonl`.
 `agent-kit report` ends with a `retro:` line (count, cost, proposals, last run), and `doctor` warns
 (`retro`) when something repeats in the runs since the last retro that asked the LLM.
 
@@ -393,7 +436,7 @@ suggestions) and logs one line. Its LLM call is logged in `.agent/runs/retro-cos
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

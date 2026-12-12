@@ -17,7 +17,9 @@ from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit import cli, kb  # noqa: E402
 from agentkit.kb import parse_rule  # noqa: E402
 from agentkit.llm import LLMError  # noqa: E402
-from agentkit.retro import SCHEMA, aggregate, collect, config_lines, llm_input, normalize, plan_rules, render, repeated, rule_text, run_facts  # noqa: E402
+from agentkit.retro import SCHEMA, aggregate, collect, config_lines, llm_input, normalize, plan_rules, render, repeated, run_facts  # noqa: E402
+from agentkit.kb import rule_text  # noqa: E402
+from agentkit import inbox  # noqa: E402
 from agentkit.retro import run as retro_run  # noqa: E402
 from agentkit.util import error_lines, read_jsonl  # noqa: E402
 
@@ -604,6 +606,7 @@ class RetroRunTest(RetroRepo):
         self.assertEqual(self.retro_rows()[-1]["mode"], "refused")
 
     def test_untracked_knowledge_folder_is_not_refused(self):
+        self.cfg["kb"]["inbox"] = False
         git(self.repo, "rm", "-r", "-q", "--cached", ".knowledge")
         git(self.repo, "commit", "-q", "-m", "untrack")
         self.failing_runs(1, 2)
@@ -614,7 +617,66 @@ class RetroRunTest(RetroRepo):
         self.assertIn("untracked: .knowledge/rules/retro-duplicate-checks-ignore-case.md", out)
         self.assertNotIn("conventions.md", out.split("## Changes")[1])  # untracked, but retro did not touch it
 
+    def test_proposal_goes_to_the_inbox_by_default(self):
+        self.failing_runs(1, 2)
+        self.reply = PROPOSAL
+        code, out = self.go(since=0)
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(p.name for p in (self.repo / ".knowledge" / "rules").iterdir()), ["store.md"])
+        self.assertEqual((self.repo / ".knowledge" / "gotchas.md").read_text(), "# Gotchas\n\n- Tests share one temp file (#3)\n")
+        got = [(x["file"], x["kind"], x["step"], x.get("name"), x.get("paths"), x.get("summary"), x["text"])
+               for x in inbox.pending(self.cfg, self.repo)]
+        self.assertEqual(got, [
+            ("retro-1.md", "rule", "retro", "retro-duplicate-checks-ignore-case", ["todo/**"],
+             "Duplicate checks ignore case", "Use casefold()."),
+            ("retro-2.md", "gotcha", "retro", None, None, None, "Run the tests with python3 -m unittest")])
+        self.assertIn("- inbox: .knowledge/inbox/retro-1.md: Duplicate checks ignore case (todo/**)", out)
+        self.assertIn("skipped Keep the store file sorted by id: like store.md", out)
+        self.assertIn("gotchas: 1 to the inbox, 1 already known", out)
+        self.assertIn("review them: `agent-kit kb inbox`, then `kb promote <file>` or `kb reject <file>`", out)
+        self.assertIn("untracked: .knowledge/inbox/retro-1.md", out)
+        self.assertEqual(self.retro_rows()[-1], {**self.retro_rows()[-1], "rules": ["retro-duplicate-checks-ignore-case"],
+                                                 "rules_skipped": 1, "gotchas": 1, "inbox": 2})
+        self.assertNotIn("Duplicate checks", kb.write_digest(self.cfg, self.repo).read_text())
+
+    def test_pending_inbox_lessons_count_as_known(self):
+        self.failing_runs(1, 2)
+        self.reply = PROPOSAL
+        self.go(since=0)
+        code, out = self.go(since=0)
+        (text, _), = self.calls[1:]
+        self.assertNotIn("Duplicate checks ignore case", text)  # unreviewed: never sent to the LLM
+        self.assertNotIn("Run the tests with python3 -m unittest", text)
+        self.assertIn("skipped Duplicate checks ignore case: retro-duplicate-checks-ignore-case.md exists", out)
+        self.assertIn("gotchas: 0 to the inbox, 2 already known", out)
+        self.assertEqual(len(inbox.pending(self.cfg, self.repo)), 2)
+
+    def test_secrets_never_reach_inbox_rule_names_paths_or_output(self):
+        self.failing_runs(1, 2)
+        tok = "ghp_" + "q" * 36
+        self.reply = {"rules": [{"paths": [f"src/{tok}/*.py"], "summary": f"Auth with {tok}", "text": "x"}],
+                      "gotchas": [], "config": []}
+        code, out = self.go(since=0)
+        [lesson] = inbox.pending(self.cfg, self.repo)
+        text = lesson["path"].read_text()
+        self.assertNotIn("ghp_", text + out)
+        self.assertNotIn(tok.lower()[:20], text)
+        self.assertEqual(self.retro_rows()[-1]["redacted"], 2)
+
+    def test_inbox_off_still_redacts(self):
+        self.cfg["kb"]["inbox"] = False
+        self.failing_runs(1, 2)
+        tok = "ghp_" + "q" * 36
+        self.reply = {"rules": [{"paths": [], "summary": f"Auth with {tok}", "text": f"Use {tok}."}],
+                      "gotchas": [f"CI token is {tok}"], "config": []}
+        self.go(since=0)
+        kd = self.repo / ".knowledge"
+        written = "".join(p.read_text() for p in [kd / "gotchas.md", *(kd / "rules").glob("*.md")])
+        self.assertNotIn(tok, written)
+        self.assertEqual(written.count(inbox.REDACTED), 3)
+
     def test_proposal_written_to_the_working_tree_and_logged(self):
+        self.cfg["kb"]["inbox"] = False
         self.failing_runs(1, 2)
         self.reply = PROPOSAL
         code, out = self.go(since=0)
