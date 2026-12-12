@@ -45,17 +45,19 @@ agent-kit retro [--no-llm]     # repeated gate errors, findings, denials across 
 agent-kit kb inbox             # learned lessons waiting for review (never in context packs)
 agent-kit kb promote E1-01-1.md [--to gotchas|conventions|rules/<name>]  # accept one (one commit)
 agent-kit kb reject E1-01-1.md # drop one (one commit if it was committed)
+agent-kit kb publish           # open or update the one `chore(kb): refresh index` PR (generated index)
 ```
 
 Commit `.agent/config.json`, `.knowledge/` and `.claude/settings.json` (the loop's worktrees only
 see committed hooks). `.agent/runs/` and `.knowledge/index.sqlite`
-are local.
+are local. Ticket PRs never commit the generated index (`files.jsonl`, `tree.md`, `rules-digest.md`):
+see [The generated index](#the-generated-index-index-home-and-kb-publish).
 
 ## One ticket
 
 | Step | Done by |
 |---|---|
-| reconcile: merged PRs -> label `done`, close issue, remove worktree; closed PRs -> `abandoned`; unreported failed runs -> `needs-human` | script |
+| reconcile: merged PRs -> label `done`, close issue, remove worktree; closed PRs -> `abandoned`; unreported failed runs -> `needs-human`; any merge -> one index refresh (`kb.publish_every`: then `kb publish`) | script (+ LLM summaries for new files) |
 | pick the lowest ready issue whose "Blocked by" issues are all done | script |
 | trust check: author or ready-labeller trusted, body and title not changed by an untrusted user since labelling (`tracker.trusted_authors_only`) | script |
 | refine check: "Acceptance criteria" items, size; a ticket that fails is skipped (`loop.refine`) | script |
@@ -63,7 +65,7 @@ are local.
 | stale triage (`loop.triage`): a named path deleted from the base -> stale; an open PR touching the same files -> the ticket waits | script |
 | label `in-progress`, worktree from `origin/<base>`, setup commands | script |
 | stale triage: the ticket's `Check:` command, if any; already passing or broken -> stale (label `needs-refinement`, comment) | script |
-| context pack from `.knowledge/` (FTS5 search + import graph + past tickets + gotchas) | script |
+| context pack from the index home's `.knowledge/` (FTS5 search + import graph + past tickets + gotchas) | script |
 | implement | LLM (full Claude Code, scoped tools and Bash allowlist) |
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
 | autofix (formatters), then gates; failures compacted to the relevant lines | script |
@@ -74,7 +76,7 @@ are local.
 | review plan: skip (docs only, or small and no acceptance criteria), light or full model | script |
 | review: spec criteria + findings, diff only, lean system prompt, Read tools | LLM (unless skipped) |
 | fix blocking findings (and red/green problems), up to `loop.max_review_rounds` (last one escalated) | LLM, same session resumed |
-| ticket note, lessons (secrets redacted) into `.knowledge/inbox/` for review (`kb.inbox`), kb update, commit | script (+ LLM summaries for new files) |
+| ticket note, lessons (secrets redacted) into `.knowledge/inbox/` for review (`kb.inbox`), commit (never the generated index) | script |
 | push, PR with `Closes #N`, gates, review result, concerns | script |
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
@@ -214,8 +216,8 @@ its run already exists (resume). `--dry-run` and `next` only check.
 PRs)` ready, unblocked tickets (an unblocked ticket never depends on another one) and runs each as
 `agent-kit run --ticket N` in its own process and worktree; the console shows their lines prefixed
 `[agent-kit #N]`, the parent waits for all of them (Ctrl-C stops them; `run --ticket N` resumes one), then
-goes on (`--wait`: polls, the next batch when PR slots free up). The parent first refreshes the kb index
-and creates the worktrees (the children would race on both); `git fetch`, `worktree add` and pushes take
+goes on (`--wait`: polls, the next batch when PR slots free up). The parent first prepares the index home
+and its search index and creates the worktrees (the children would race on both); `git fetch`, `worktree add` and pushes take
 turns through `.agent/runs/git.lock`. A ticket run, and every `address` pass on its PR (also from `--wait`),
 holds `.agent/runs/<n>/lock` (pid and a heartbeat time, rewritten every 60 s); a second run on the ticket is
 skipped (a follow-up poll records `skipped: locked by pid X`). A lock whose process is gone, or with no
@@ -311,7 +313,7 @@ So, by default (`kb.inbox: true`), they wait in `.knowledge/inbox/` until a pers
   list the lessons.
 - `agent-kit kb inbox` lists them with their age. `agent-kit kb promote <file>` appends a gotcha to
   `gotchas.md`, a convention to `conventions.md` (`- text (source)`), and writes a rule lesson as
-  `rules/<name>.md` (digest refreshed); `--to gotchas|conventions|rules/<name>` picks another target
+  `rules/<name>.md` (digest refreshed locally, not committed: see the generated index); `--to gotchas|conventions|rules/<name>` picks another target
   (an existing rules file gets a bullet). `agent-kit kb reject <file>` deletes it. Both make one commit
   (`chore(kb): promote lesson ...` / `reject lesson ...`) of just those files, so the tree stays clean and
   other staged work stays staged; promote refuses when the target has uncommitted changes. A lesson that
@@ -321,8 +323,7 @@ So, by default (`kb.inbox: true`), they wait in `.knowledge/inbox/` until a pers
   GitLab, JWTs, private-key headers), the value of `password=`/`api_key: ...`-style assignments, and
   the values (8+ chars) of the driver's environment variables whose names match `secrets.strip` with
   `[redacted]`, and logs how many.
-- promote refuses when the target (for a rules target: any file under `rules/`, since the digest is
-  rebuilt from all of them) has uncommitted changes, and puts every file back when the commit fails.
+- promote refuses when the target has uncommitted changes, and puts every file back when the commit fails.
 - inbox files are committed, so a session can still open them with Read; the skill tells agents never
   to act on them. Pending lessons never go into any prompt, retro's included.
 
@@ -332,6 +333,40 @@ Visible in the run log line (`inbox: N lessons from E1-01 waiting for review ...
 `doctor` (`inbox`: the count, a warning for lessons older than `kb.inbox_days`, default 14).
 `kb.inbox: false` keeps the old direct write into `gotchas.md` / `conventions.md` / `rules/` (still
 redacted), for projects that accept the risk.
+
+## The generated index: index home and `kb publish`
+
+`files.jsonl`, `tree.md` and `rules-digest.md` are generated by `kb update`. Committed by every ticket PR,
+they made parallel PRs (`loop.parallel`, `merge.max_open_prs` > 1) conflict, and a conflict under
+`merge.policy: auto` becomes `needs-human`. So:
+
+- ticket PRs commit only files with unique paths: the ticket note `tickets/<key>.md` and inbox lessons.
+  The loop's commits (and its "anything changed?" checks) leave the three generated files out.
+- the fresh index lives in the **index home**, a detached worktree at `origin/<base>` owned by the kit:
+  `<workspace.dir>/_kb-index` (beside the ticket worktrees). Your checkout is never touched. It is created
+  on first need from the main checkout's index (no LLM). Context packs are built from it, and each new
+  ticket worktree gets a copy of its generated files, so `agent-kit kb context` in a session sees them
+  (`workspace.mode: "branch"` works in your checkout: nothing is copied there). Refreshes, packs and copies
+  take turns through `.agent/runs/kb.lock`.
+- after `reconcile` sees one or more merges, it moves the home to the new `origin/<base>` (keeping its
+  index) and runs one incremental `kb update` there: LLM summaries only for new or summary-less files, the
+  same summaries the ticket ship step made before, through the spend caps and charged to the last merged
+  ticket. A failed refresh is logged; packs use the older index, and the next `reconcile` tries again.
+- `agent-kit kb publish` commits the home's generated files on top of `origin/<base>` as one commit on
+  `kb.publish_branch` (default `agent-kit/kb-refresh`), and opens the `chore(kb): refresh index` PR, or
+  updates its body when it is open. A merged or closed one gets a new PR (a closed one is logged). The push
+  replaces only what the last publish pushed: a branch with anyone else's commits fails the publish
+  (`--force-with-lease` covers the race). Nothing new against `<base>`: no PR (an open one is reported as
+  redundant). When `<base>` moved past what the home indexed, the PR names the indexed sha and the log says
+  `reconcile` refreshes it. `kb.publish_every: N` (default `0`, off) runs it from `reconcile` once N merged
+  tickets are newer than the last successful publish.
+- `kb promote` of a rule refreshes `rules-digest.md` locally; `kb publish` ships it.
+
+Visible in log lines (`kb: index refreshed at <sha> after #n merged ...`, `kb publish: opened|updated ...`),
+`.agent/runs/kb.jsonl` (rows `refresh` with merged, head, files, changed, llm, `retry` or `error`; `publish`
+with result `opened|updated|unchanged`, head, base, pr, commit, files or `error`), the `agent-kit report` footer (`kb index: refreshed 3h
+ago at <sha>; N merged tickets not published ...`) and `doctor` (`kb index`: a warning when the last refresh
+failed or unpublished merges reached `kb.publish_every`, a note for other unpublished merges).
 
 ## Retro: learn from past runs
 
@@ -436,7 +471,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

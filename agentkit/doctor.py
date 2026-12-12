@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, inbox, kb, protect, report, retro, scope, spend, tdd, trust
+from . import agentenv, allowlist, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -297,10 +297,28 @@ def check_inbox(ctx):
                           f"`agent-kit kb inbox`{tail}")]
 
 
+def check_kb_index(ctx):
+    """The index home (#51): a failed last refresh, merged tickets whose index is not published yet."""
+    cfg = ctx.cfg
+    o = kbhome.overview(cfg)
+    r, n, every = o["last_refresh"], o["unpublished"], cfg["kb"]["publish_every"]
+    if r and r.get("error"):
+        return [warning("kb index", f"last index refresh failed: {r['error'][:200]}; context packs use the older "
+                                    f"index until a refresh works (`agent-kit reconcile` tries again)")]
+    if not n:
+        return [result("kb index", True)]
+    msg = f"{plural(n, 'merged ticket')} not published"
+    if kbhome.publish_due(cfg, o):
+        return [warning("kb index", f"{msg} (publish_every {every}): the last publish failed or was skipped; "
+                                    f"`agent-kit kb publish`")]
+    return [info("kb index", f"{msg}: `agent-kit kb publish` when convenient"
+                             + (" (or set kb.publish_every)" if not every else ""))]
+
+
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries,
-          check_knowledge_base, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
+          check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 
 class Ctx:

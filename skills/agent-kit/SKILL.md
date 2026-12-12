@@ -44,7 +44,9 @@ gate commands; use Glob, Grep and Read instead of `find` or `cd`.
 ## After finishing work outside the loop
 
 - `agent-kit kb update` (incremental; only changed files are re-parsed, LLM summaries only for
-  new files without a header comment). Commit `.knowledge/` with the change.
+  new files without a header comment). Commit `.knowledge/` with the change; in a repo the agent-kit
+  loop runs on, leave out the generated `files.jsonl`, `tree.md` and `rules-digest.md`
+  (`agent-kit kb publish` ships them in one refresh PR).
 - Add a reusable pitfall to `.knowledge/gotchas.md` or a project rule to `conventions.md`, one bullet.
 
 ## Ticket loop

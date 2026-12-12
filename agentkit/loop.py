@@ -4,7 +4,7 @@ implement, fix and review.
 per ticket:  pick (script) -> label in-progress -> worktree + setup -> context pack (script)
              -> implement (LLM) -> autofix + gates (script) -> fix rounds (LLM, resumed session)
              -> commit -> review (lean LLM, diff only) -> fix rounds -> ticket note + lessons
-             -> kb update (script, LLM only for new files) -> push -> PR
+             -> push -> PR (no generated index: the kit worktree refreshes it after a merge, `kb publish` ships it)
 between:     merge policy "pause": stop (or --wait: poll gh, no LLM) until the PR merges,
              then reconcile: label done, close issue, remove worktree.
              merge policy "auto": the same polls also merge a PR once CI is green and nothing is new.
@@ -21,8 +21,8 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
-from .config import FIXING_REVIEW, IMPLEMENTING, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
+from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
+from .config import FIXING_REVIEW, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, sh, slug, write_atomic, write_json
 
@@ -205,12 +205,54 @@ class Loop:
     # --- reconcile and pick ----------------------------------------------
     def reconcile(self):
         """Merged PRs -> done, closed ones -> abandoned, unreported failed runs -> needs-human. A tracker error on
-        one run is logged and leaves that run for the next reconcile; the others go on."""
+        one run is logged and leaves that run for the next reconcile; the others go on. Any merge -> one index refresh."""
+        merged = []
         for r in all_runs(self.cfg):
             try:
-                self._reconcile_one(r)
+                if self._reconcile_one(r):
+                    merged.append(r)
             except RuntimeError as e:
                 log(f"{r['key'] or '#' + str(r['number'])}: reconcile failed ({one_line(e)[:200]}); retried next time")
+        retry = not merged and self._refresh_failed()
+        if retry:  # the last refresh failed: try again, charged to the last merged ticket
+            done = [r for r in all_runs(self.cfg) if r["merged"]]
+            merged = sorted(done, key=lambda r: r["merged"])[-1:]
+        if merged and self._refresh_index(merged, retry):
+            o = kbhome.overview(self.cfg)
+            if kbhome.publish_due(self.cfg, o):
+                log(f"kb: {o['unpublished']} merged ticket(s) since the last publish "
+                    f"(kb.publish_every {self.cfg['kb']['publish_every']}): publishing")
+                self.publish_index()
+
+    def _refresh_failed(self):
+        r = kbhome.overview(self.cfg)["last_refresh"]
+        return bool(r and r.get("error"))
+
+    def _refresh_index(self, merged, retry=False):
+        """kbhome.refresh after merges (or to retry a failed one): the index home moves to <remote>/<base> and
+        summarizes new files, charged to the last merged ticket (caps apply). A row in kb.jsonl either way; a failure
+        never stops the loop. True when refreshed."""
+        c = self.cfg
+        if not any(kb.has_index(c, d) for d in (kbhome.home(c), self.root)):
+            return False  # no knowledge base in use
+        run = merged[-1]
+        row = {"ts": int(time.time()), "action": "refresh", "merged": [] if retry else [r["number"] for r in merged]}
+        if retry:
+            row["retry"] = True
+        try:
+            with self._kb_lock():
+                res = kbhome.refresh(c, self.root, claude=self._summarizer(run), cost_log=run.cost_log,
+                                     lock=self._git_lock)
+            row.update({k: res[k] for k in ("head", "files", "changed", "llm")})
+            why = "retrying the failed refresh" if retry else ", ".join('#%d' % n for n in row["merged"]) + " merged"
+            log(f"kb: index refreshed at {res['head']} after {why} "
+                f"({res['changed']} changed, {res['llm']} LLM summaries)")
+        except (RuntimeError, OSError) as e:
+            row["error"] = one_line(e)[:500]
+            log(f"kb: index refresh failed ({row['error'][:200]}); context packs use the last index; "
+                "the next reconcile tries again")
+        append_jsonl(runs_dir(c) / KB_LOG, row)
+        return "error" not in row
 
     def _reconcile_one(self, r):
         if r["status"] == "failed" and not r["failure_reported"]:
@@ -225,7 +267,8 @@ class Loop:
             self.tr.set_status(r["number"], "wip", "done")
             self.tr.close(r["number"])
             self._cleanup(r)
-            r.set(status="done")
+            r.set(status="done", merged=int(time.time()))
+            return True
         elif pr["state"] == "CLOSED":  # label first: a tracker error leaves the run for the next reconcile
             self.tr.remove_label(r["number"], "wip")
             self.tr.remove_label(r["number"], "needs_human")  # a draft PR of a failed run
@@ -234,6 +277,49 @@ class Loop:
             t = self.cfg["tracker"]["labels"]
             log(f"{r['key']}: PR closed without merge -> abandoned; {t['wip']} and {t['needs_human']} removed, "
                 f"worktree and local branch removed. Set {t['ready']} again to start it fresh")
+
+    def publish_index(self):
+        """`agent-kit kb publish`: the index home's generated files as one commit on kb.publish_branch (rebuilt from
+        <remote>/<base>), and one PR, opened or updated. A row in kb.jsonl; an error is in the row, not raised."""
+        c = self.cfg
+        branch = c["kb"]["publish_branch"]
+        row = {"ts": int(time.time()), "action": "publish", "branch": branch}
+        try:
+            self._kb_root()  # a repo the loop never ran on: the home from the main checkout's index
+            with self._kb_lock():
+                sha, files = kbhome.build(c, self.root, lock=self._git_lock)
+                row["head"] = out(["git", "rev-parse", "--short", "HEAD"], cwd=kbhome.home(c))
+            base = out(["git", "rev-parse", "--short", self.upstream], cwd=self.root)
+            if base != row["head"]:
+                row["base"] = base
+                log(f"kb publish: the index is at {row['head']}, {self.base} at {base}: `agent-kit reconcile` "
+                    f"refreshes it (after a merge it sees)")
+            pr = self.tr.find_pr(branch)
+            if not sha:
+                row["result"] = "unchanged"
+                log(f"kb publish: the index on {self.base} is current; no PR"
+                    + (f" ({pr['url']} is now redundant: close it)" if pr and pr["state"] == "OPEN" else ""))
+            else:
+                kbhome.push(c, self.root, sha, branch, last=kbhome.last_commit(c), lock=self._git_lock)
+                bf = runs_dir(c) / "kb-publish.md"
+                write_atomic(bf, f"Refreshes the generated knowledge-base index, built at `{row['head']}` of "
+                                 f"`{self.base}`: " + ", ".join(f"`{f}`" for f in files) + ".\n\nBuilt by "
+                                 "`agent-kit kb publish` from the kit's index home. Ticket PRs never commit these "
+                                 "files, so they cannot conflict on them. Generated files only.\n")
+                if pr and pr["state"] == "OPEN":
+                    self.tr.edit_pr_body(pr["number"], bf)
+                    row.update(result="updated", pr=pr["url"])
+                else:
+                    if pr and pr["state"] == "CLOSED":
+                        log(f"kb publish: {pr['url']} was closed without merge; opening a new PR")
+                    row.update(result="opened", pr=self.tr.create_pr(self.base, branch, kbhome.TITLE, bf))
+                row.update(commit=sha, files=files)
+                log(f"kb publish: {row['result']} {row['pr']} ({len(files)} file(s) at {row['head']})")
+        except (RuntimeError, OSError) as e:
+            row["error"] = one_line(e)[:500]
+            log(f"kb publish failed: {row['error'][:300]}")
+        append_jsonl(runs_dir(c) / KB_LOG, row)
+        return row
 
     def _cleanup(self, r):
         ws = r["ws"]
@@ -641,13 +727,33 @@ class Loop:
                 return num
         return None
 
-    def _context(self, issue, key):
-        """The context pack for a ticket from the main checkout's knowledge base."""
+    def _kb_root(self):
+        """Where the loop reads the index: the index home (kbhome, at <remote>/<base>), created on first need from
+        the main checkout's index (no LLM: refresh fills summaries after a merge). The main checkout when neither
+        has an index."""
         c = self.cfg
-        if not (kb.kdir(c, self.root) / "files.jsonl").exists():
+        h = kbhome.home(c)
+        if kb.has_index(c, h):
+            return h
+        if not kb.has_index(c, self.root):
+            return self.root
+        with self._kb_lock():
+            return kbhome.ensure(c, self.root, lock=self._git_lock)
+
+    def _kb_lock(self):
+        """The index home is rewritten by refresh (reconcile, also from `address`) and read by packs and new
+        worktrees: one at a time. Never nest it (flock is per open file: a nested take would wait forever)."""
+        return parallel.flock(runs_dir(self.cfg) / "kb.lock")
+
+    def _context(self, issue, key):
+        """The context pack for a ticket from the index home."""
+        c = self.cfg
+        where = self._kb_root()
+        if not kb.has_index(c, where):
             return "(no knowledge base yet)"
         related = [self.tr.key(self.tr.get(b)) for b in issue.get("blocked_by", [])]
-        return kb.context(c, self.root, f"{issue['title']}\n{issue['body']}", key=key, related_keys=related)
+        with self._kb_lock():
+            return kb.context(c, where, f"{issue['title']}\n{issue['body']}", key=key, related_keys=related)
 
     # --- workspace ---------------------------------------------------------
     def workspace(self, run, issue):
@@ -669,14 +775,19 @@ class Loop:
                     sh(fmt(cmd, self.cfg), cwd=ws, env=agentenv.gate_env(self.cfg, self.environ), timeout=1800)
         else:
             ws = self.root
-            if out(["git", "status", "--porcelain"], cwd=ws):
+            if out(["git", "status", "--porcelain", *self._not_generated()], cwd=ws):
                 raise RuntimeError("working tree not clean; commit or stash first (or use workspace.mode=worktree)")
             exists = sh(["git", "rev-parse", "--verify", branch], cwd=ws, check=False).returncode == 0
             sh(["git", "switch", branch] if exists else ["git", "switch", "-c", branch, self.upstream], cwd=ws)
-        # Seed the branch's knowledge base from the main checkout so updates stay incremental.
-        src, dst = kb.kdir(self.cfg, self.root), kb.kdir(self.cfg, ws)
-        if src != dst and (src / "files.jsonl").exists() and not (dst / "files.jsonl").exists():
-            shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("index.sqlite"))
+        # A ticket worktree gets the fresh generated index for in-session `kb context`; _commit never adds it to
+        # the branch. Branch mode works in the main checkout: never written there.
+        src = self._kb_root()
+        if w["mode"] == "worktree" and Path(src).resolve() != Path(ws).resolve():
+            with self._kb_lock():
+                for p in kb.generated(self.cfg):
+                    if (Path(src) / p).is_file():
+                        (Path(ws) / p).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(Path(src) / p, Path(ws) / p)
         run.set(branch=branch, ws=str(ws))
         return ws
 
@@ -685,8 +796,12 @@ class Loop:
         """Parallel runs share the main repo's .git (config, refs): fetch, worktree add and push take turns."""
         return parallel.flock(runs_dir(self.cfg) / "git.lock")
 
+    def _not_generated(self):
+        """Pathspec of everything but the generated index: ticket branches never commit it (#51)."""
+        return ["--", ".", *(f":(exclude,literal){p}" for p in kb.generated(self.cfg))]
+
     def _has_changes(self, ws):
-        return bool(out(["git", "status", "--porcelain"], cwd=ws)) or bool(
+        return bool(out(["git", "status", "--porcelain", *self._not_generated()], cwd=ws)) or bool(
             out(["git", "rev-list", f"{self.upstream}..HEAD"], cwd=ws))
 
     def _protect(self, run, ws, issue):
@@ -714,14 +829,15 @@ class Loop:
         base = out(["git", "merge-base", self.upstream, "HEAD"], cwd=ws)
         changed = out(["git", "diff", "--name-only", "--no-renames", base], cwd=ws).splitlines()
         changed += out(["git", "ls-files", "--others", "--exclude-standard"], cwd=ws).splitlines()
+        changed = [f for f in changed if f not in kb.generated(self.cfg)]  # the worktree's copy, never committed
         found = protect.findings(list(dict.fromkeys(changed)), self.cfg["guard"]["protected"], p["files"], p["allowed"])
         if found:
             log(f"protected-files check: FAIL ({len(found)} file(s): {', '.join(f['file'] for f in found)})")
         return found
 
     def _commit(self, ws, msg):
-        if out(["git", "status", "--porcelain"], cwd=ws):
-            sh(["git", "add", "-A"], cwd=ws)
+        if out(["git", "status", "--porcelain", *self._not_generated()], cwd=ws):
+            sh(["git", "add", "-A", *self._not_generated()], cwd=ws)
             sh(["git", "commit", "-q", "-m", msg], cwd=ws)
 
     def _llm(self, run, text, *, step, budget_key, **kw):
@@ -1092,8 +1208,7 @@ class Loop:
                 items += [{"kind": x["kind"], "text": x["text"], "key": key, "step": f"review-{i}"}
                           for x in rv.get("lessons", [])]
             run.set(lessons=inbox.learn(c, ws, items, environ=self.environ))
-            kb.update(c, ws, cost_log=run.cost_log, claude=self._summarizer(run))
-            self._commit(ws, f"{key}: update knowledge base")
+            self._commit(ws, f"{key}: update knowledge base")  # the ticket note and inbox lessons only
             log("kb: ticket note written")
         with self._git_lock():
             sh(["git", "push", "-u", self.remote, run["branch"]], cwd=ws)
@@ -1566,8 +1681,10 @@ class Loop:
             num = sel["picked"][0]
             Run(c, num).set(parallel=row)
             return (0 if self.do_ticket(issues[num]) else 2), 1
-        if (kb.kdir(c, self.root) / "files.jsonl").exists():
-            kb.index(c, self.root).close()
+        where = self._kb_root()
+        if kb.has_index(c, where):
+            with self._kb_lock():
+                kb.index(c, where).close()
         started, failed = [], False
         for num in sel["picked"]:
             run = Run(c, num)
