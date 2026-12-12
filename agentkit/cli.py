@@ -75,6 +75,12 @@ def main(argv=None):
     q = kbs.add_parser("context", help="print a context pack for a task")
     q.add_argument("query", nargs="+", help="task text, or #<issue number>")
     kbs.add_parser("stats")
+    kbs.add_parser("inbox", help="list learned lessons waiting for review (never in context packs)")
+    q = kbs.add_parser("promote", help="move an inbox lesson into gotchas, conventions or a rules file (one commit)")
+    q.add_argument("file", help="the lesson's file name in the inbox, e.g. E1-01-1.md")
+    q.add_argument("--to", help="gotchas, conventions or rules/<name> (default: by the lesson's kind)")
+    q = kbs.add_parser("reject", help="delete an inbox lesson (one commit if it was committed)")
+    q.add_argument("file")
 
     sub.metavar = "{" + ",".join(c for c in sub.choices if c != "hook") + "}"  # `hook` is for Claude Code only
     a = ap.parse_args(argv)
@@ -126,6 +132,17 @@ def main(argv=None):
                       cost_log=config.runs_dir(cfg) / "kb-cost.jsonl")
         elif a.kbcmd == "stats":
             print(json.dumps(kb.stats(cfg, here), indent=2))
+        elif a.kbcmd in ("inbox", "promote", "reject"):
+            from . import inbox
+            try:
+                if a.kbcmd == "inbox":
+                    print(inbox.render(inbox.pending(cfg, here)))
+                elif a.kbcmd == "promote":
+                    print(inbox.promote(cfg, here, a.file, to=a.to))
+                else:
+                    print(inbox.reject(cfg, here, a.file))
+            except (ValueError, RuntimeError) as e:
+                die(str(e))
         else:
             text, key, related = " ".join(a.query), None, []
             if text.startswith("#") and text[1:].isdigit():
@@ -142,7 +159,9 @@ def main(argv=None):
         rep = report.collect(config.runs_dir(cfg), since=a.since)
         caps = report.caps_line(rep, cfg) if rep["rows"] else ""
         footer = "\n".join(x for x in (caps, report.retries_line(config.runs_dir(cfg), a.since),
-                                       report.retro_line(config.runs_dir(cfg))) if x)
+                                       report.retro_line(config.runs_dir(cfg)), report.inbox_line(cfg)) if x)
+        if a.json:
+            rep["inbox"] = report.inbox_count(cfg)
         print(json.dumps(rep, indent=2) if a.json else report.render(rep) + (f"\n\n{footer}" if footer else ""))
         return 0
 
