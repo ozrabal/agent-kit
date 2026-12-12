@@ -204,6 +204,11 @@ class GitRepo(TempRepo):
     def clean(self):
         return git(self.root, "status", "--porcelain") == ""
 
+    def only_digest_left(self):
+        """#51: a rule promote refreshes rules-digest.md locally (generated, shipped by `kb publish`), never commits it."""
+        return git(self.root, "status", "--porcelain") == "?? .knowledge/rules-digest.md\n" and \
+            ".knowledge/rules-digest.md" not in git(self.root, "show", "--name-only", "--format=", "HEAD")
+
     def last_commit(self):
         return git(self.root, "log", "-1", "--format=%s", "--name-status").split()
 
@@ -231,7 +236,7 @@ class Promote(GitRepo):
         rule = kb.parse_rule((self.kd / "rules" / "store.md").read_text(), "store")
         self.assertEqual((rule["paths"], rule["text"]),
                          (["todo/*.py"], "Keep the store sorted.\n\n- Never print in the store module (T-1)"))
-        self.assertTrue(self.clean())
+        self.assertTrue(self.only_digest_left())
 
     def test_a_rule_lesson_becomes_its_own_rules_file(self):
         # retro leaves its lessons uncommitted in the working tree
@@ -243,7 +248,7 @@ class Promote(GitRepo):
         self.assertEqual((rule["paths"], rule["summary"], rule["text"]),
                          (["todo/*.py"], "Type hints: on every function", "Add return type hints."))
         self.assertIn("Type hints: on every function", (self.kd / "rules-digest.md").read_text())
-        self.assertTrue(self.clean())
+        self.assertTrue(self.only_digest_left())
 
     def test_refuses_when_the_target_has_uncommitted_changes(self):
         g = self.kd / "gotchas.md"
@@ -253,11 +258,12 @@ class Promote(GitRepo):
         self.assertTrue((self.kd / "inbox" / "T-1-1.md").exists())
         self.assertNotIn("Ids are ints", g.read_text())
 
-    def test_refuses_a_rules_target_while_another_rule_file_is_uncommitted(self):
-        # the digest is rebuilt from every rules/*.md: it must not commit an unreviewed rule
+    def test_an_uncommitted_draft_rule_stays_out_of_the_commit(self):
+        # the digest is not committed any more (#51), so another rule file being edited is no reason to refuse
         (self.kd / "rules" / "draft.md").write_text(kb.rule_text({"paths": [], "summary": "Draft", "text": "x"}))
-        with self.assertRaisesRegex(ValueError, "draft.md: uncommitted changes"):
-            inbox.promote(self.cfg, self.root, "T-1-2.md", to="rules/store", now=NOW)
+        inbox.promote(self.cfg, self.root, "T-1-2.md", to="rules/store", now=NOW)
+        self.assertNotIn("draft.md", git(self.root, "show", "--name-only", "--format=", "HEAD"))
+        self.assertIn("Draft", (self.kd / "rules-digest.md").read_text())
 
     def test_a_failed_commit_puts_everything_back(self):
         def run(cmd, **kw):

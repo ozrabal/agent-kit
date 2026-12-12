@@ -81,6 +81,8 @@ def main(argv=None):
     q.add_argument("--to", help="gotchas, conventions or rules/<name> (default: by the lesson's kind)")
     q = kbs.add_parser("reject", help="delete an inbox lesson (one commit if it was committed)")
     q.add_argument("file")
+    kbs.add_parser("publish", help="open or update the one `chore(kb): refresh index` PR with the generated index "
+                                   "(ticket PRs never commit it)")
 
     sub.metavar = "{" + ",".join(c for c in sub.choices if c != "hook") + "}"  # `hook` is for Claude Code only
     a = ap.parse_args(argv)
@@ -130,6 +132,9 @@ def main(argv=None):
         if a.kbcmd == "update":
             kb.update(cfg, here, full=a.full, use_llm=not a.no_llm,
                       cost_log=config.runs_dir(cfg) / "kb-cost.jsonl")
+        elif a.kbcmd == "publish":
+            from .loop import Loop
+            return 1 if "error" in Loop(cfg).publish_index() else 0
         elif a.kbcmd == "stats":
             print(json.dumps(kb.stats(cfg, here), indent=2))
         elif a.kbcmd in ("inbox", "promote", "reject"):
@@ -159,7 +164,8 @@ def main(argv=None):
         rep = report.collect(config.runs_dir(cfg), since=a.since)
         caps = report.caps_line(rep, cfg) if rep["rows"] else ""
         footer = "\n".join(x for x in (caps, report.retries_line(config.runs_dir(cfg), a.since),
-                                       report.retro_line(config.runs_dir(cfg)), report.inbox_line(cfg)) if x)
+                                       report.retro_line(config.runs_dir(cfg)), report.inbox_line(cfg),
+                                       report.kb_line(cfg)) if x)
         if a.json:
             rep["inbox"] = report.inbox_count(cfg)
         print(json.dumps(rep, indent=2) if a.json else report.render(rep) + (f"\n\n{footer}" if footer else ""))

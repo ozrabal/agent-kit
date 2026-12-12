@@ -15,7 +15,7 @@ and summarize. Read `README.md` for the flow.
 
 ## Layout
 
-- `agentkit/cli.py`: commands. `loop.py`: ticket loop. `kb.py`: knowledge base.
+- `agentkit/cli.py`: commands. `loop.py`: ticket loop. `kb.py`: knowledge base. `kbhome.py`: index home (kit worktree at origin/<base> with the fresh generated index; refresh after merges, `kb publish`).
   `tracker.py`: issue tracker adapters. `gates.py`: gates and autofix. `allowlist.py`: Bash allowlist
   of implement and fix sessions and its lint. `agentenv.py`: environment of sessions and gates (secrets stripped). `trust.py`: which ready issues may become tickets (trusted author or labeller, frozen body and title). `protect.py`: what sessions must not change (guard.protected, gate files) and the protected-files check. `stale.py`: stale-ticket triage before implement (named paths deleted, overlapping open PRs, `Check:` lines). `inbox.py`: learned lessons in `.knowledge/inbox/` (secret redaction, `kb inbox/promote/reject`), never in context packs. `prompts/`: LLM prompts.
 - `skills/agent-kit/SKILL.md`: the Claude skill, linked into `~/.claude/skills` by `install.sh`.

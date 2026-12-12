@@ -121,6 +121,8 @@ DEFAULTS = {
         "context_files": 12,
         "inbox": True,  # learned lessons wait in <dir>/inbox/ for `kb promote`; false = straight into gotchas/conventions
         "inbox_days": 14,  # doctor warns about inbox lessons older than this
+        "publish_branch": "agent-kit/kb-refresh",  # `kb publish` pushes the generated index here, one PR
+        "publish_every": 0,  # run `kb publish` after this many merged tickets (reconcile); 0 = only by hand
     },
 }
 
@@ -143,6 +145,7 @@ def config_path(root):
 
 
 RETRO_LOG, RETRO_COST_LOG = "retro.jsonl", "retro-cost.jsonl"  # in runs_dir: one row per retro; its LLM calls
+KB_LOG = "kb.jsonl"  # in runs_dir: one row per index refresh (after a merge) and per `kb publish`
 RETRIES_LOG = "retries.jsonl"  # in runs_dir: one row per gh error retried (or given up on) by `run --wait`
 RETRY_SECONDS = (30, 60, 120)  # `run --wait`: the waits before each retry of a failed gh call; then the run exits
 

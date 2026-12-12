@@ -1,7 +1,9 @@
 """Project knowledge base in <repo>/.knowledge/ (committed, except the sqlite index).
 
-files.jsonl     one row per source file: hash, symbols, imports, one-line summary
-tree.md         human/agent-readable code map built from files.jsonl
+files.jsonl     one row per source file: hash, symbols, imports, one-line summary (generated)
+tree.md         human/agent-readable code map built from files.jsonl (generated)
+rules-digest.md one line per rules/*.md (generated)
+                generated files: never in ticket PRs; kbhome.py keeps them fresh, `kb publish` ships them
 tickets/*.md    what each finished ticket changed and learned
 gotchas.md      pitfalls (from failed gates and review findings)
 conventions.md  project rules reviews enforce
@@ -89,8 +91,20 @@ SEEDS = {
 INBOX = "inbox"  # <kb.dir>/inbox/: lessons waiting for `kb promote` (agentkit/inbox.py); never in a pack
 
 
+GENERATED = ("files.jsonl", "rules-digest.md", "tree.md")  # written by `kb update`, shipped only by `kb publish`
+
+
 def kdir(cfg, cwd):
     return Path(cwd) / cfg["kb"]["dir"]
+
+
+def has_index(cfg, cwd):
+    return (kdir(cfg, cwd) / "files.jsonl").exists()
+
+
+def generated(cfg):
+    """The generated index files, repo-relative: never committed on a ticket branch (#51)."""
+    return [posixpath.join(cfg["kb"]["dir"].strip("/"), n) for n in GENERATED]
 
 
 def ensure_seeds(cfg, cwd):

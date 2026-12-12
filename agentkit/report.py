@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import inbox, spend
+from . import inbox, kbhome, spend
 from .followup import poll_text
 from .llm import step_kind
 from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
@@ -160,6 +160,33 @@ def inbox_line(cfg, now=None):
     if not o["count"]:
         return ""
     return f"lessons: {o['count']} waiting in {cfg['kb']['dir']}/inbox/ ({inbox.oldest_text(o)}): `agent-kit kb inbox`"
+
+
+def kb_line(cfg, now=None):
+    """`agent-kit report` footer: the index home's last refresh and merged tickets not yet published ("" before
+    the first refresh)."""
+    o = kbhome.overview(cfg)
+    r = o["last_refresh"]
+    if not r and not o["unpublished"]:
+        return ""
+    if not r:
+        head = "never refreshed"
+    elif r.get("error"):
+        head = f"last refresh FAILED: {r['error'][:120]}"
+    else:
+        head = f"refreshed {ago(r['ts'], now)} at {r.get('head', '?')}"
+    every = cfg["kb"]["publish_every"]
+    tail = f"; {plural(o['unpublished'], 'merged ticket')} not published" if o["unpublished"] else ""
+    notes = [f"publish_every {every}" if every and every > 0 else "", f"last PR {o['pr']}" if o["pr"] else ""]
+    notes = "; ".join(x for x in notes if x)
+    return (f"kb index: {head}{tail}" + (f" ({notes})" if tail and notes else "")
+            + (": `agent-kit kb publish`" if tail else ""))
+
+
+def ago(ts, now=None):
+    """3h ago, 2d ago, 5m ago."""
+    secs = max(0, int((time.time() if now is None else now) - ts))
+    return f"{secs // 86400}d ago" if secs >= 86400 else f"{secs // 3600}h ago" if secs >= 3600 else f"{secs // 60}m ago"
 
 
 def inbox_count(cfg):

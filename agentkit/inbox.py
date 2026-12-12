@@ -269,15 +269,15 @@ def _restore(snap):
 
 def promote(cfg, cwd, name, to=None, run=sh, now=None):
     """Move a pending lesson into its target file and delete it from the inbox, in one commit of just those
-    files. Refuses when the target (for a rules file: any rules/*.md, which the digest is built from) has
-    uncommitted changes. A failed commit puts every file back. Returns a line to print."""
+    files. Refuses when the target has uncommitted changes. A failed commit puts every file back. A rules target
+    refreshes rules-digest.md locally afterwards: it is generated and only `kb publish` commits it (#51).
+    Returns a line to print."""
     item = lesson(cfg, cwd, name)
     f = target(cfg, cwd, item, to)
     kd = kb.kdir(cfg, cwd)
     rule_file = f.parent == kd / "rules"
-    touched = [f] + ([kd / "rules-digest.md"] if rule_file else [])
-    check = [_rel(cwd, p) for p in touched] + ([_rel(cwd, kd / "rules")] if rule_file and (kd / "rules").is_dir() else [])
-    dirty = run(["git", "status", "--porcelain", "--untracked-files=all", "--", *check], cwd=cwd).stdout.strip()
+    touched = [f]
+    dirty = run(["git", "status", "--porcelain", "--untracked-files=all", "--", _rel(cwd, f)], cwd=cwd).stdout.strip()
     if dirty:
         raise ValueError(f"{', '.join(l[3:] for l in dirty.splitlines())}: uncommitted changes, "
                          "commit or stash them first")
@@ -288,14 +288,14 @@ def promote(cfg, cwd, name, to=None, run=sh, now=None):
     tname = _rel(kd, f)
     try:
         write_atomic(f, _promoted(item, f, rule_file))
-        if rule_file:
-            kb.write_digest(cfg, cwd)
         item["path"].unlink()
         _commit(cwd, paths, f"chore(kb): promote lesson {item['file']} to {tname}", run)
     except BaseException:
         run(["git", "reset", "-q", "--", *paths], cwd=cwd, check=False)
         _restore(snap)
         raise
+    if rule_file:
+        kb.write_digest(cfg, cwd)
     _record(cfg, now, action="promote", file=item["file"], target=tname, kind=item["kind"], source=item["source"])
     msg = f"promoted {item['file']} ({item['kind']} from {item['source']}) to {cfg['kb']['dir']}/{tname}"
     log(f"inbox: {msg}")
