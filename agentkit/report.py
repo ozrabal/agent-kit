@@ -77,6 +77,12 @@ def stale_counts(state):
     return {"stale": 1 if "stale" in acts else 0, "stale_waits": acts.count("waits")}
 
 
+def run_dirs(runs_dir):
+    """The run folders (.agent/runs/<number>) in ticket-number order."""
+    d = Path(runs_dir)
+    return sorted((p for p in d.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)) if d.is_dir() else []
+
+
 def newer(rows, since):
     """Rows (cost, hook log) at or after since (unix ts); all of them when since is None."""
     return [r for r in rows if since is None or (r.get("ts") or 0) >= since]
@@ -105,8 +111,7 @@ def collect(runs_dir, since=None):
     rows = []
     runs_dir = Path(runs_dir)
     hook_rows = newer(read_jsonl(runs_dir / hook_log.LOG_NAME), since)
-    dirs = runs_dir.iterdir() if runs_dir.is_dir() else []
-    for d in sorted((p for p in dirs if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name)):
+    for d in run_dirs(runs_dir):
         calls = newer(read_jsonl(d / "cost.jsonl"), since)
         if since is not None and not calls:
             continue
@@ -291,12 +296,22 @@ def stale_lines(state):
     return ["## stale", *rows] if rows else []
 
 
+def last_stale(state, actions=("stale",)):
+    """The last triage result with one of actions (an abandoned run: recorded since it was abandoned), or None."""
+    since = (state.get("abandoned") or {}).get("ts") or 0 if state.get("status") == "abandoned" else 0
+    return next((x for x in reversed(state.get("stale") or []) if x["action"] in actions and (x.get("ts") or 0) >= since),
+                None)
+
+
 def stale_note(state, labels):
     """`agent-kit status` for a run found stale (an abandoned one: since it was abandoned): the last stale result."""
-    since = (state.get("abandoned") or {}).get("ts") or 0 if state.get("status") == "abandoned" else 0
-    last = next((x for x in reversed(state.get("stale") or []) if x["action"] == "stale" and (x.get("ts") or 0) >= since),
-                None)
+    last = last_stale(state)
     return f"stale: {last['point']} · {last['evidence']}; labelled {labels['refine']}" if last else ""
+
+
+def refine_waits(state):
+    """A refine proposal is posted and not applied yet: the ticket waits for a human."""
+    return bool((state.get("refine") or {}).get("proposed") and not (state.get("refine_apply") or {}).get("done"))
 
 
 def refine_note(state):
@@ -339,6 +354,11 @@ def parallel_lines(state):
     if state.get("locks"):
         lines += ["## locks", *[f"{x['event']} pid {x.get('pid')}" for x in state["locks"]]]
     return lines
+
+
+def states(runs_dir):
+    """Every run's state.json under runs_dir, in ticket-number order (summary.build takes them)."""
+    return [{"number": int(p.name), **(read_json(p / "state.json", {}) or {})} for p in run_dirs(runs_dir)]
 
 
 def render(rep):

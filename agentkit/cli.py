@@ -168,6 +168,9 @@ def main(argv=None):
                                        report.kb_line(cfg)) if x)
         if a.json:
             rep["inbox"] = report.inbox_count(cfg)
+            from . import summary
+            rep["summary"] = summary.build([s for s in report.states(config.runs_dir(cfg))
+                                            if summary.touched_since(s, a.since)])
         print(json.dumps(rep, indent=2) if a.json else report.render(rep) + (f"\n\n{footer}" if footer else ""))
         return 0
 
@@ -221,6 +224,7 @@ def main(argv=None):
         if a.sync:
             lp.reconcile()
         print("\n".join(lp.status_lines()) or "no tickets")
+        print(f"\n{lp.status_block()}")
     elif a.cmd == "next":
         if lp.scope:
             log(f"scope: {lp.scope_spec}")

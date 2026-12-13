@@ -138,6 +138,7 @@ def _merge(base, over):
 
 # Run statuses while the loop's Claude session works (set in loop.py); the guard is active only then.
 IMPLEMENTING, FIXING_REVIEW = "implementing", "fixing-review-"
+FOLLOWING = ("pr_open", FIXING_REVIEW + "comments", FIXING_REVIEW + "ci")  # polled; a fix status = interrupted fix
 
 
 def config_path(root):
@@ -146,6 +147,7 @@ def config_path(root):
 
 RETRO_LOG, RETRO_COST_LOG = "retro.jsonl", "retro-cost.jsonl"  # in runs_dir: one row per retro; its LLM calls
 KB_LOG = "kb.jsonl"  # in runs_dir: one row per index refresh (after a merge) and per `kb publish`
+RUNS_LOG = "runs.jsonl"  # in runs_dir: one row per `agent-kit run` (start, end, exit, its Done / Not done / Needs you block)
 RETRIES_LOG = "retries.jsonl"  # in runs_dir: one row per gh error retried (or given up on) by `run --wait`
 RETRY_SECONDS = (30, 60, 120)  # `run --wait`: the waits before each retry of a failed gh call; then the run exits
 

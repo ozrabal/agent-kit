@@ -77,10 +77,50 @@ see [The generated index](#the-generated-index-index-home-and-kb-publish).
 | review: spec criteria + findings, diff only, lean system prompt, Read tools | LLM (unless skipped) |
 | fix blocking findings (and red/green problems), up to `loop.max_review_rounds` (last one escalated) | LLM, same session resumed |
 | ticket note, lessons (secrets redacted) into `.knowledge/inbox/` for review (`kb.inbox`), commit (never the generated index) | script |
-| push, PR with `Closes #N`, gates, review result, concerns | script |
+| push, PR with `Closes #N`, `## Status` (done / not verified / needs you), gates, review result, concerns | script |
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
 "Needs a human" section, swaps `in-progress` for `needs-human` and stops. `agent-kit run --ticket N` resumes it.
+
+### Done / Not done / Needs you
+
+Every `agent-kit run` ends (also after `--wait` exits, a give-up or a cap) with one block for the tickets it
+touched: any whose `state.json` changed since the run started, its parallel children and the older PRs it
+polled or merged included. Built by a script from `state.json` (`agentkit/summary.py`), no LLM:
+
+```
+[agent-kit] run summary:
+[agent-kit]   Done: #12 PR #50 (gates green, review passed), #14 merged
+[agent-kit]   Not done: #15 (stale: src/x.py removed)
+[agent-kit]   Needs you: #13 answer 2 questions (https://github.com/o/r/issues/13#issuecomment-1), #16 CI failed 2x (https://github.com/o/r/pull/52/checks)
+```
+
+- Done: an open PR (with its gates and review result; CI may still be pending, or a CI or comment fix on it)
+  or merged. Not done: stale, waiting on an overlapping PR, abandoned, refine not ready, not finished
+  (stopped or still running before its PR), setup failed, not started. Needs you: questions to answer,
+  `needs-human` (a draft PR, a CI or comment limit), a failed run, a refine proposal to review, refine stopped by
+  a spend cap; each names the action and links the comment that asks (else the PR, `<PR>/checks` for CI, or
+  the issue).
+- `agent-kit status` ends with the same block (the scope's runs only, with `--keys`/`loop.scope`): what the
+  last finished `run` touched, every Needs you, and the Not done of every run that started. A refused run
+  (allowlist, environment) ends with the block too. `report --json` has it as `summary` (`done`, `not_done`, `needs_you`: number, key, text,
+  action, link, pr; the `--since` window). `.agent/runs/runs.jsonl` keeps one row per run (start `ts`, `end`,
+  `exit`, `scope`, `summary`). `doctor` (`needs you`) warns while a ticket waits on you, with the oldest age.
+- The PR body starts with the ticket's own block, rewritten when a follow-up changes it (a CI or comment fix,
+  needs-human, your `address` override, which also clears a draft PR's failure): the live body is read and only
+  `## Status` is replaced, so your edits on GitHub stay. The needs-human comments (PR, failed-run issue, refine
+  spend cap) carry it too:
+
+```
+## Status
+
+- Done: gates green (test, lint); review passed (1 round); tests red on base -> green
+- Not verified: 1 minor finding left
+- Needs you: review and merge
+```
+
+  Not verified lists what nothing checked: no gates (or not run), review skipped or not run, a red/green
+  result other than red (or the check off), unmet acceptance criteria, minor findings left.
 
 ### Failures, closed PRs and a resilient `--wait`
 

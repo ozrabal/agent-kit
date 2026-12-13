@@ -135,6 +135,12 @@ def plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def brief(text, n=120):
+    """one_line(text), cut to n characters with "..." when longer."""
+    t = one_line(text)
+    return t if len(t) <= n else t[:n - 3] + "..."
+
+
 def one_line(text):
     """Whitespace runs (newlines too) collapsed to one space, trimmed."""
     return re.sub(r"\s+", " ", str(text or "")).strip()

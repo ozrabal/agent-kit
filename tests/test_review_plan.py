@@ -4,10 +4,12 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, has_criteria, prompt, review_plan, review_system  # noqa: E402
+from test_summary import FakeRun  # noqa: E402
 
 AC = "Do it.\n\n## Acceptance criteria\n- works\n"
 
@@ -93,7 +95,7 @@ def pr_body(reviews):
     lp = Loop.__new__(Loop)  # _pr_body needs only cfg
     lp.cfg = copy.deepcopy(DEFAULTS)
     issue = {"number": 7, "key": "#7", "title": "t"}
-    return lp._pr_body(issue, {"summary": "s"}, {"gates": None, "reviews": reviews, "tdd": None}, None)
+    return lp._pr_body(issue, {"summary": "s"}, FakeRun(gates=None, reviews=reviews, tdd=None), None)
 
 
 class PrBody(unittest.TestCase):
@@ -107,7 +109,7 @@ class PrBody(unittest.TestCase):
         body = pr_body([{"skipped": "changes its own gates or CI", "protected": True, "pass": False, "findings": [f], "criteria": [],
                          "plan": {"run": False, "model": None, "reason": "changes its own gates or CI"}}])
         self.assertIn("Automated review not run: changes its own gates or CI (see Needs a human).", body)
-        self.assertNotIn("red/green", body)
+        self.assertNotIn("red/green", body.split("## Automated review", 1)[1])
 
     def test_review_names_model_and_reason(self):
         rv = {"pass": True, "criteria": [{"criterion": "works", "met": True, "evidence": "t"}], "findings": [],

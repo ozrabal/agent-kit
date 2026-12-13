@@ -1,7 +1,7 @@
 """Issue tracker adapter. Only GitHub for now; the loop talks to this interface:
 issues(), get(n), key(issue), blockers(issue), is_done(issue), candidates(),
 set_status(n, old, new), remove_label(n, status), close(n, reason), create_issue(title, body, labels), issue_comments(n),
-issue_comment(n, body), edit_body(n, body), find_pr(branch), open_pr_files(), create_pr(...), pr_state(ref),
+issue_comment(n, body), edit_body(n, body), find_pr(branch), pr_body(ref), open_pr_files(), create_pr(...), pr_state(ref),
 pr_review_comments(pr), pr_checks(pr), failed_log(run_id), reply(pr, comment_id, body), comment(pr, body).
 """
 import json
@@ -11,7 +11,7 @@ from urllib.parse import quote
 from . import trust
 from .util import log, out, sh
 
-ISSUE_FIELDS = "number,title,labels,state,body,updatedAt"
+ISSUE_FIELDS = "number,title,labels,state,body,updatedAt,url"
 TRUST_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){owner{login} "
                "issue(number:$n){author{login} authorAssociation "
                "timelineItems(itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT],last:100){nodes{"
@@ -187,7 +187,8 @@ class GitHub:
                  "body": c.get("body") or "", "created_at": c.get("createdAt")} for c in raw.get("comments") or []]
 
     def issue_comment(self, n, body):
-        self._gh("issue", "comment", str(n), "--body-file", "-", input=body)
+        """Post a comment; its URL (gh prints it), or None."""
+        return _printed_url(self._gh("issue", "comment", str(n), "--body-file", "-", input=body).stdout)
 
     def edit_body(self, n, body):
         self._gh("issue", "edit", str(n), "--body-file", "-", input=body)
@@ -223,6 +224,10 @@ class GitHub:
             args.append("--draft")
         url = self._gh(*args).stdout.strip().splitlines()[-1]
         return url
+
+    def pr_body(self, ref):
+        """The PR's current body (as edited on GitHub)."""
+        return json.loads(self._gh("pr", "view", str(pr_number(ref)), "--json", "body").stdout).get("body") or ""
 
     def edit_pr_body(self, ref, body_file):
         self._gh("pr", "edit", str(ref), "--body-file", str(body_file))
@@ -285,7 +290,13 @@ class GitHub:
                  "-f", f"body={body}")
 
     def comment(self, pr, body):
-        self._gh("pr", "comment", str(pr_number(pr)), "--body", body)
+        """Post a PR conversation comment; its URL (gh prints it), or None."""
+        return _printed_url(self._gh("pr", "comment", str(pr_number(pr)), "--body", body).stdout)
+
+
+def _printed_url(stdout):
+    last = (stdout or "").strip().splitlines()[-1:] or [""]
+    return last[0] if last[0].startswith("http") else None
 
 
 def pr_number(ref):
