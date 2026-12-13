@@ -54,8 +54,8 @@ REVIEW_SCHEMA = {
             "type": "object",
             "properties": {"severity": {"type": "string", "enum": ["blocker", "major", "minor"]},
                            "file": {"type": "string"}, "line": {"type": "integer"},
-                           "issue": {"type": "string"}, "fix": {"type": "string"}},
-            "required": ["severity", "file", "issue", "fix"]}},
+                           "evidence": {"type": "string"}, "issue": {"type": "string"}, "fix": {"type": "string"}},
+            "required": ["severity", "file", "line", "evidence", "issue", "fix"]}},
         "lessons": {"type": "array", "items": {
             "type": "object",
             "properties": {"kind": {"type": "string", "enum": ["gotcha", "convention"]},
@@ -171,6 +171,25 @@ def _plan(cfg, changed, diff_lines, body):
                 "reason": f"{diff_lines} changed lines > review.light_max_lines ({r['light_max_lines']})"}
     return {"run": True, "model": m["review_light"], "reason": f"{diff_lines} changed lines, ordinary paths",
             "tier": "light"}
+
+
+def prove(findings, block_on, changed, exists):
+    """findings with every blocking one (severity in block_on) that lacks evidence downgraded to minor and marked
+    `unproven: <severity>`: no line >= 1, blank evidence, no file or one neither in the diff (changed) nor in the checkout
+    (exists(path)). Such a finding cannot fail a round or start a fix round. Pure."""
+    def proven(f):
+        line = f.get("line")
+        path = str(f.get("file") or "").strip()
+        return (type(line) is int and line >= 1 and str(f.get("evidence") or "").strip()
+                and bool(path) and (path in changed or exists(path)))
+    return [f if f.get("severity") not in block_on or proven(f) else {**f, "severity": "minor", "unproven": f["severity"]}
+            for f in findings]
+
+
+def _in_checkout(ws, path):
+    """True when path is a file inside the checkout ws (an absolute or `..` path is not)."""
+    p = Path(path)
+    return not p.is_absolute() and ".." not in p.parts and (Path(ws) / p).is_file()
 
 
 def fix_model(cfg, rnd, last):
@@ -910,11 +929,14 @@ class Loop:
                            tools=c["review"]["tools"], timeout=c["loop"]["timeout_seconds"],
                            stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
                            env=agentenv.agent_env(c, self.environ))
-        block = [f for f in res["findings"] if f["severity"] in c["review"]["block_on"]]
+        findings = prove(res["findings"], c["review"]["block_on"], changed, lambda p: _in_checkout(ws, p))
+        block = [f for f in findings if f["severity"] in c["review"]["block_on"]]
         unmet = [x for x in res["criteria"] if not x["met"]]
-        res = _stamped({**res, "pass": not block and not unmet, "plan": plan})
+        unproven = report.unproven(findings)
+        res = _stamped({**res, "findings": findings, "pass": not block and not unmet, "plan": plan})
         log(f"review: {'PASS' if res['pass'] else 'FAIL'} ({len(block)} blocking, {len(unmet)} unmet criteria, "
-            f"{len(res['findings']) - len(block)} minor)")
+            f"{len(findings) - len(block)} minor" + (f" ({unproven} unproven: {report.UNPROVEN})" if unproven else "")
+            + ")")
         hist = (run["reviews"] or []) + [res]
         run.set(reviews=hist)
         return res, block, unmet
@@ -1260,8 +1282,14 @@ class Loop:
                       f"{'Passed' if last.get('pass') else 'Not passed'} after {len(reviews)} round(s)"
                       + (f", reviewed by {plan['model']} ({plan['reason']})." if plan else ".")]
             parts += [f"- [x] {x['criterion']}" if x["met"] else f"- [ ] {x['criterion']}" for x in last["criteria"]]
+            block = [f for f in last["findings"] if f["severity"] in c["review"]["block_on"]]
+            if block and not last.get("pass"):
+                parts += ["", "Blocking findings left:"] + [
+                    f"- [{f['severity']}] `{report.finding_at(f)}`: {f['issue']}" for f in block]
             if minor:
-                parts += ["", "Minor findings left for you:"] + [f"- `{f['file']}`: {f['issue']}" for f in minor]
+                parts += ["", "Minor findings left for you:"] + [
+                    f"- `{report.finding_at(f)}`: {f['issue']}" + (f" (unproven {f['unproven']}: {report.UNPROVEN})" if f.get("unproven") else "")
+                    for f in minor]
             parts.append("")
         if impl.get("concerns"):
             parts += ["## Concerns", "", *[f"- {x}" for x in impl["concerns"]], ""]
@@ -1815,6 +1843,6 @@ def _keep_gate_failure(run, rep, rnd):
 
 def _findings_md(block, unmet):
     lines = [f"- unmet criterion: {x['criterion']} ({x['evidence']})" for x in unmet]
-    lines += [f"- [{f['severity']}] `{f['file']}`{':' + str(f['line']) if f.get('line') else ''}: "
+    lines += [f"- [{f['severity']}] `{report.finding_at(f)}`: "
               f"{f['issue']} -> fix: {f['fix']}" for f in block]
     return "\n".join(lines)

@@ -54,7 +54,7 @@ class Finding(unittest.TestCase):
         self.assertEqual(tdd.finding(r), {
             "severity": "major", "file": "tests/a.py",
             "issue": "tests pass without the change (gate test on the base): tests/a.py, tests/b.py",
-            "fix": "make these tests fail on the old code: assert the new behavior"})
+            "fix": "make these tests fail on the old code: assert the new behavior", "by": "script"})
 
     def test_no_tests(self):
         f = tdd.finding({"status": "no_tests", "files": [], "gate": "test"})

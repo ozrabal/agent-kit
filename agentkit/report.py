@@ -12,11 +12,13 @@ from .util import one_line, plural, read_json, read_jsonl
 
 TOKENS = ("in", "cache_r", "out")
 HOOKS = ("hook_calls", "edit_blocks", "stop_blocks", "guard_blocks", "gates_blocks", "repeat_blocks", "hook_errors")  # gates: in-session `agent-kit gates`
-REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "review_in", "review_cache_r")
+REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "review_in", "review_cache_r",
+           "review_unproven")  # unproven: blocking findings downgraded for lack of file:line or evidence (loop.prove)
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
+UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
 MONEY = ("usd", "review_usd", "triage_usd", "refine_usd")  # shown with two decimals
 METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
@@ -38,13 +40,25 @@ def hook_counts(rows, state):
             "hook_errors": n(None, hook_log.ERROR)}
 
 
+def finding_at(f):
+    """A review finding's file:line (only the file when it gave no line)."""
+    return (f.get("file") or "-") + (f":{f['line']}" if f.get("line") else "")
+
+
+def unproven(findings):
+    """How many review findings loop.prove downgraded (`unproven`: no file:line or evidence)."""
+    return sum(1 for f in findings or [] if f.get("unproven"))
+
+
 def review_counts(state, calls):
-    """Review decisions (the plan on each state.json review) by tier, and what the review calls cost."""
+    """Review decisions (the plan on each state.json review) by tier, what the review calls cost, and the findings
+    downgraded as unproven."""
     tiers = [rv["plan"].get("tier") for rv in state.get("reviews") or [] if rv.get("plan")]
     rv = [c for c in calls if step_kind(c) == "review"]
     return {"review_skipped": tiers.count("skip"), "review_light": tiers.count("light"),
             "review_full": tiers.count("full"), "review_usd": round(sum(c.get("usd") or 0 for c in rv), 4),
-            "review_in": sum(c.get("in") or 0 for c in rv), "review_cache_r": sum(c.get("cache_r") or 0 for c in rv)}
+            "review_in": sum(c.get("in") or 0 for c in rv), "review_cache_r": sum(c.get("cache_r") or 0 for c in rv),
+            "review_unproven": sum(unproven(r.get("findings")) for r in state.get("reviews") or [])}
 
 
 def follow_counts(state, calls):
@@ -139,7 +153,7 @@ def collect(runs_dir, since=None):
 COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "capped"), ("calls", "calls"), ("fix", "fix_rounds"),
            ("review", "review_rounds"), ("escal", "escalated"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
-           ("rv_cache_r", "review_cache_r"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
+           ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),

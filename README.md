@@ -120,7 +120,28 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
 ```
 
   Not verified lists what nothing checked: no gates (or not run), review skipped or not run, a red/green
-  result other than red (or the check off), unmet acceptance criteria, minor findings left.
+  result other than red (or the check off), unmet acceptance criteria, minor findings left, unproven
+  findings (see "Review findings need evidence").
+
+### Review findings need evidence
+
+- The review rates the code, not the framing: its user message holds only conventions/rules, the ticket,
+  the diff stat and the diff, never the implementer's summary, PR sections, lessons or concerns (a test
+  guards this).
+- Every finding gives `file`, `line`, `evidence` (the line or behaviour that shows it), the `issue` and a
+  one-line `fix` ("done when ..."). A diff that makes a doc false is a `minor` finding.
+- A finding with a severity in `review.block_on` (default `blocker`, `major`) whose `line` is missing or
+  below 1, whose `evidence` is blank, or whose `file` is neither in the diff nor a file in the checkout is
+  downgraded to `minor` by the script (`unproven: <severity>` in `state.json` `reviews`): it cannot fail the
+  round or start a fix round. No LLM; the red/green finding is added by the script and still blocks.
+- Shown in the run log (`review: PASS (0 blocking, 0 unmet criteria, 1 minor (1 unproven: no file:line or
+  evidence))`), the PR (`Automated review` lists `file:line` per finding, blocking ones too when it did not pass,
+  and `(unproven major: ...)`;
+  `## Status` "Not verified: 1 unproven finding"), `agent-kit report` (`rv_unprov`, unproven findings over
+  every round), `agent-kit log <n>` (`## review plan`: the unproven findings of each round) and `doctor`
+  (`review evidence`: a warning when at least 25% of at least 4 blocking findings of the review model in the
+  last 7 days were unproven, i.e. it skips the rule; the script's red/green and protected-file findings,
+  `by: script`, are left out).
 
 ### Failures, closed PRs and a resilient `--wait`
 
@@ -482,7 +503,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
   more than `review.light_max_lines` lines, `models.review_light` otherwise. The decision is logged
   (`review plan: ...`), stored in `state.json` (`plan` on each `reviews` entry), listed by `agent-kit log <n>` under
   `## review plan`, counted by `agent-kit report` (`rv_skip`, `rv_light`, `rv_full`, plus review
-  cost `rv_usd` and `rv_cache_r`) and stated in the PR ("Automated review skipped: <reason>").
+  cost `rv_usd`, `rv_cache_r` and unproven findings `rv_unprov`) and stated in the PR ("Automated review skipped: <reason>").
 - Prompts put stable text first: the review's instructions are its system prompt
   (`prompts/review-system.md`, the same for every ticket), so repeated reviews can read it from the
   prompt cache; the user message holds only conventions/rules, ticket, diff stat and diff. The
