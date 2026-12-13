@@ -200,11 +200,20 @@ class Report(unittest.TestCase):
                  [call("implement", 1.25, i=1000, o=20), call("fix-gates:1", 0.5), call("fix-gates:2", 0.5)])
         lines = report.render(report.collect(self.runs)).splitlines()
         self.assertEqual(lines[0].split(), ["ticket", "status", "usd", "capped", "calls", "fix", "review", "escal", "rv_skip", "rv_light", "rv_full",
-                                        "rv_usd", "rv_in", "rv_cache_r", "polls", "triaged", "tr_usd", "cm_fix", "ci_fix", "human", "rf_chk", "rf_fail", "rf_prop", "rf_usd", "rf_appl", "rf_split", "par", "lk_stale", "lk_busy", "stale", "st_wait", "gates", "tdd", "hooks",
+                                        "rv_usd", "rv_in", "rv_cache_r", "rv_unprov", "polls", "triaged", "tr_usd", "cm_fix", "ci_fix", "human", "rf_chk", "rf_fail", "rf_prop", "rf_usd", "rf_appl", "rf_split", "par", "lk_stale", "lk_busy", "stale", "st_wait", "gates", "tdd", "hooks",
                                             "edit_blk", "stop_blk", "guard_blk", "gates_blk", "repeat_blk", "hook_err", "in", "cache_r", "out"])
-        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0", "0",
+        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0", "0",
                                             "1000", "0", "20"])
-        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
+        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
+
+    def test_unproven_findings_are_counted_over_every_round(self):
+        f = {"severity": "minor", "file": "a.py", "issue": "x"}
+        reviews = [{"pass": False, "findings": [f, {**f, "unproven": "major"}]},
+                   {"pass": True, "findings": [{**f, "unproven": "blocker"}]}, {"skipped": "docs only", "pass": True}]
+        make_run(self.runs, 7, {"key": "#7", "reviews": reviews}, [call("review", 0.1)])
+        rep = report.collect(self.runs)
+        self.assertEqual(rep["rows"][0]["review_unproven"], 2)
+        self.assertEqual(rep["total"]["review_unproven"], 2)
 
     def test_review_decisions_and_review_cost(self):
         def rv(tier):
@@ -219,7 +228,7 @@ class Report(unittest.TestCase):
         self.assertEqual((row["review_usd"], row["review_in"], row["review_cache_r"]), (0.75, 4, 36))
         self.assertEqual(rep["rows"][1]["review_skipped"], 0)
         self.assertEqual(rep["total"]["review_light"], 2)
-        for m in ("review_skipped", "review_light", "review_full", "review_usd", "review_cache_r"):
+        for m in ("review_skipped", "review_light", "review_full", "review_usd", "review_cache_r", "review_unproven"):
             self.assertIn(m, report.METRICS)
 
 

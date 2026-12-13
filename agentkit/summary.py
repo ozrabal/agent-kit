@@ -171,11 +171,14 @@ def _verified(state, cfg):
         gaps.append(f"tests: {t.get('reason') or t.get('status')}")
     if kind in ("passed", "not_passed"):
         unmet = sum(1 for c in rv.get("criteria") or [] if not c.get("met"))
-        minor = sum(1 for f in rv.get("findings") or [] if f.get("severity") not in cfg["review"]["block_on"])
+        left = [f for f in rv.get("findings") or [] if f.get("severity") not in cfg["review"]["block_on"]]
+        unproven = report.unproven(left)
         if unmet:
             gaps.append(f"{unmet} acceptance criteri{'on' if unmet == 1 else 'a'} unmet")
-        if minor:
-            gaps.append(f"{plural(minor, 'minor finding')} left")
+        if len(left) > unproven:
+            gaps.append(f"{plural(len(left) - unproven, 'minor finding')} left")
+        if unproven:
+            gaps.append(f"{plural(unproven, 'unproven finding')} ({report.UNPROVEN})")
     return done, gaps
 
 

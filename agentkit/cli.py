@@ -190,19 +190,23 @@ def main(argv=None):
         state = read_json(d / "state.json", {}) or {}
         ws = state.get("ws")
         hook_rows = hooks.rows_for(hooks.read_rows(cfg), state, step=a.step)
-        plans = [rv["plan"] for rv in state.get("reviews") or [] if rv.get("plan")]
+        planned = [rv for rv in state.get("reviews") or [] if rv.get("plan")]
         from .report import run_lines, spend_lines
         notes = [] if a.step else (spend_lines(state, d / "cost.jsonl", cfg) if state else []) + run_lines(state, cfg["tracker"]["labels"])
-        if not logs and not hook_rows and not plans and not notes:
+        if not logs and not hook_rows and not planned and not notes:
             die(f"no Claude logs in {d}" + (f" for step {a.step}" if a.step else ""))
         for f in logs:
             print(f"## {f.stem}")
             print("\n".join(llm.render_log(f, cwd=ws)) or "(empty)")
-        if plans and not a.step:
+        if planned and not a.step:
+            from .report import finding_at
             print("## review plan")
-            for i, p in enumerate(plans, 1):
+            for i, rv in enumerate(planned, 1):
+                p = rv["plan"]
                 model = f" {p['model']}" if p["run"] else ""
-                print(f"{i}. {p['tier'].upper()}{model}: {p['reason']}")
+                unproven = [f"{f['unproven']} `{finding_at(f)}`" for f in rv.get("findings") or [] if f.get("unproven")]
+                print(f"{i}. {p['tier'].upper()}{model}: {p['reason']}"
+                      + (f"; unproven (downgraded to minor): {', '.join(unproven)}" if unproven else ""))
         if notes:
             print("\n".join(notes))
         if hook_rows:

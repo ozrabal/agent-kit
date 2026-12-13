@@ -83,9 +83,10 @@ ISSUE = "changes its own gates or CI"
 
 
 def findings(changed, patterns, files, allowed):
-    """A blocking review finding for each changed path a session may not change (in `changed` order)."""
+    """A blocking review finding for each changed path a session may not change (in `changed` order). `by: script`:
+    not the review model's (doctor review evidence leaves it out)."""
     return [{"severity": "major", "file": p, "line": 0, "issue": f"{ISSUE}: {p} {why}",
-             "fix": "revert it; if the change is wanted, name the file in the ticket and run it again"}
+             "fix": "revert it; if the change is wanted, name the file in the ticket and run it again", "by": "script"}
             for p in changed if (why := reason(p, patterns, files, allowed))]
 
 

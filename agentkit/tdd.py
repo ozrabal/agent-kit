@@ -82,14 +82,14 @@ def line(result):
 
 
 def finding(result):
-    """A blocking review finding for a check result that does not prove the change, else None."""
+    """A blocking review finding for a check result that does not prove the change, else None (`by: script`)."""
     st = (result or {}).get("status")
     if st == "passes_on_base":
         files = result["files"]
         return {"severity": "major", "file": files[0],
                 "issue": f"tests pass without the change (gate {result['gate']} on the base): {', '.join(files)}",
-                "fix": "make these tests fail on the old code: assert the new behavior"}
+                "fix": "make these tests fail on the old code: assert the new behavior", "by": "script"}
     if st == "no_tests":
         return {"severity": "major", "file": "-", "issue": "no tests added",
-                "fix": "add tests that fail without the change (one per acceptance criterion)"}
+                "fix": "add tests that fail without the change (one per acceptance criterion)", "by": "script"}
     return None

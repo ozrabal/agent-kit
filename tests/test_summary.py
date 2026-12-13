@@ -189,6 +189,12 @@ class TicketMd(unittest.TestCase):
                              "- Not verified: nothing\n"
                              "- Needs you: review and merge\n")
 
+    def test_unproven_findings_are_not_verified_apart_from_minor_ones(self):
+        rv = {**PASSED, "findings": [{"severity": "minor", "file": "a.py", "issue": "x"},
+                                     {"severity": "minor", "file": "b.py", "issue": "y", "unproven": "major"}]}
+        md = self.md(st(12, "pr_open", gates=GREEN, reviews=[rv], tdd=RED))
+        self.assertIn("- Not verified: 1 minor finding left; 1 unproven finding (no file:line or evidence)\n", md)
+
     def test_auto_merge_needs_nothing(self):
         md = self.md(st(12, "pr_open", gates=GREEN, reviews=[PASSED], tdd=RED), cfg("auto"))
         self.assertIn("- Needs you: nothing (merge.policy auto merges it when CI is green)\n", md)

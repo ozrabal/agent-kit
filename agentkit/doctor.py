@@ -239,7 +239,7 @@ def check_spend(ctx):
     return [warning("spend", f"{note}: {bad}") if bad else info("spend", note)]
 
 
-RECENT_DAYS = 7  # check_retries and check_triage look this far back
+RECENT_DAYS = 7  # check_retries, check_triage and check_review_evidence look this far back
 
 
 def check_retries(ctx):
@@ -267,6 +267,26 @@ def check_triage(ctx):
                            f"(the ticket waits), a `Check:` line that already passes or is broken (implement "
                            f"allowlist); last {RECENT_DAYS} days: {acts.count('stale')} stale, "
                            f"{acts.count('waits')} waiting")]
+
+
+UNPROVEN_SHARE, UNPROVEN_MIN = 0.25, 4  # check_review_evidence warns at this share of at least this many findings
+
+
+def check_review_evidence(ctx):
+    """Blocking findings of the review model (not `by: script`) in the last week that loop.prove downgraded (no
+    file:line or evidence); a warning when they are a large share: the review model ignores the evidence rule."""
+    since, block_on = time.time() - RECENT_DAYS * 86400, ctx.cfg["review"]["block_on"]
+    fs = [f for st in report.states(runs_dir(ctx.cfg)) for rv in st.get("reviews") or [] if (rv.get("ts") or 0) >= since
+          for f in rv.get("findings") or []
+          if f.get("by") != "script" and (f.get("unproven") or f.get("severity") in block_on)]
+    if not fs:
+        return [result("review evidence", True)]
+    bad = report.unproven(fs)
+    note = f"last {RECENT_DAYS} days: {bad} of {len(fs)} blocking findings unproven ({report.UNPROVEN}, downgraded to minor)"
+    if len(fs) >= UNPROVEN_MIN and bad / len(fs) >= UNPROVEN_SHARE:
+        return [warning("review evidence", f"{note}; the review model skips the evidence rule: try a stronger "
+                                           "models.review / models.review_light, see the review-*.log of those runs")]
+    return [info("review evidence", note)]
 
 
 def check_retro(ctx):
@@ -329,7 +349,7 @@ def check_needs_you(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_triage, check_retries, check_needs_you,
+          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 
