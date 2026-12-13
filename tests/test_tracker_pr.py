@@ -140,6 +140,22 @@ class Issues(unittest.TestCase):
         self.assertEqual(fake.inputs, ["proposal", "new body"])
         self.assertEqual(t.get(158)["body"], "new body")
 
+    def test_comments_return_the_url_gh_prints(self):
+        url = "https://github.com/o/r/issues/158#issuecomment-9"
+        t, _ = gh({"issue comment": (0, url + "\n"), "pr comment": (0, "https://github.com/o/r/pull/5#issuecomment-8\n")})
+        self.assertEqual(t.issue_comment(158, "x"), url)
+        self.assertEqual(t.comment(5, "y"), "https://github.com/o/r/pull/5#issuecomment-8")
+        t, _ = gh({"issue comment": (0, "")})
+        self.assertIsNone(t.issue_comment(158, "x"))
+
+    def test_pr_body_is_the_live_body(self):
+        t, fake = gh({"pr view 5 --json body": (0, json.dumps({"body": "edited"}))})
+        self.assertEqual(t.pr_body("https://github.com/o/r/pull/5"), "edited")
+
+    def test_issues_carry_their_url(self):
+        from agentkit.tracker import ISSUE_FIELDS
+        self.assertIn("url", ISSUE_FIELDS.split(","))
+
     def test_close_with_reason(self):
         t, fake = gh({"issue close": (0, "")})
         t._cache = {158: {"number": 158, "body": "", "labels": [], "state": "OPEN", "title": "t"}}

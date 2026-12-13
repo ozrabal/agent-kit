@@ -21,10 +21,10 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, tdd, trust
-from .config import FIXING_REVIEW, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, fmt, runs_dir
+from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust
+from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
-from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, sh, slug, write_atomic, write_json
+from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
 
 IMPL_SCHEMA = {
     "type": "object",
@@ -106,7 +106,7 @@ class Run:
         return self.s.get(k)
 
     def set(self, **kv):
-        self.s.update(kv)
+        self.s.update(kv, touched=int(time.time()))  # summary.touched: what one `agent-kit run` changed
         write_json(self.file, self.s)
 
     def reset(self, keep, **kv):
@@ -118,11 +118,7 @@ class Run:
 
 
 def all_runs(cfg):
-    d = runs_dir(cfg)
-    if not d.exists():
-        return []
-    return [Run(cfg, int(p.name)) for p in sorted(d.iterdir(), key=lambda p: p.name.zfill(9))
-            if p.is_dir() and p.name.isdigit()]
+    return [Run(cfg, int(p.name)) for p in report.run_dirs(runs_dir(cfg))]
 
 
 def _pathspec_excludes(patterns):
@@ -141,7 +137,6 @@ def has_criteria(body, heading="acceptance criteria"):
 
 
 TIERS = ("skip", "light", "full")
-FOLLOWING = ("pr_open", "fixing-review-comments", "fixing-review-ci")  # polled; a fix status = interrupted fix
 POLLS_KEPT = 50  # state.json keeps the last polls only; --wait polls every merge.poll_seconds
 FRESH = (None, "abandoned", "stale")  # run statuses a picked ticket starts from scratch (no session to resume)
 LOCKS_KEPT = 40  # state.json keeps the last lock events (taken, released, stale, busy)
@@ -414,7 +409,7 @@ class Loop:
             if not r["status"]:  # refine records only (the ticket never ran)
                 note = report.refine_note(r.s)
                 if note and r["number"] not in shown:
-                    waits = (r["refine"] or {}).get("proposed") and not (r["refine_apply"] or {}).get("done")
+                    waits = report.refine_waits(r.s)
                     labelled = f", labelled {self.cfg['tracker']['labels']['refine']}" if waits else ""
                     lines.append(f"REFINE  #{r['number']} {r['title']}: {note}{labelled}")
                 continue
@@ -514,7 +509,7 @@ class Loop:
             return
         self.tr.set_status(n, old, "refine")
         self.tr.issue_comment(n, stale.comment(point, evidence, self.cfg["tracker"]["labels"]))
-        run.set(key=issue["key"], title=issue["title"], status=run["status"] if run["status"] == "abandoned" else "stale")
+        run.set(**_ident(issue), status=run["status"] if run["status"] == "abandoned" else "stale")
         self._record_stale(run, point, "stale", evidence)
 
     def _check_of(self, issue):
@@ -593,7 +588,7 @@ class Loop:
                "criteria": chk["criteria"], "body_hash": bh, "proposed": False}
         if prev.get("proposed") and prev.get("body_hash") == bh:
             row.update({k: prev[k] for k in ("proposed", "source", "split", "criteria_proposed", "questions") if k in prev})
-        run.set(key=key, title=issue["title"], refine=row, refine_checks=(run["refine_checks"] or 0) + 1)
+        run.set(**_ident(issue, key), refine=row, refine_checks=(run["refine_checks"] or 0) + 1)
         if chk["ok"]:
             return True
         if mode != "auto":
@@ -605,10 +600,10 @@ class Loop:
             try:
                 self._propose(run, issue, key, chk, row)
             except spend.CapReached as e:
-                self._capped_in_refine(issue, key, e)
+                self._capped_in_refine(run, issue, key, e)
         return False
 
-    def _capped_in_refine(self, issue, key, e):
+    def _capped_in_refine(self, run, issue, key, e):
         """No proposal left in the caps. ticket_max: the ticket goes ready -> needs_human with a comment (only you
         move it on); run_max: it is left as it is, and the run stops at the top of its next pass."""
         if e.stop["cap"] == "run_max":
@@ -617,8 +612,12 @@ class Loop:
             return
         t = self.cfg["tracker"]["labels"]
         self.tr.set_status(issue["number"], "ready", "needs_human")
-        self.tr.issue_comment(issue["number"], f"Not taken as a ticket: {e} (in refine). Raise the cap or refine the "
-                                               f"ticket yourself, then set `{t['ready']}` again.\n\n{followup.MARKER}")
+        rf = {**(run["refine"] or {}), "capped": str(e)}
+        url = self.tr.issue_comment(issue["number"], f"Not taken as a ticket: {e} (in refine). Raise the cap or refine "
+                                                     f"the ticket yourself, then set `{t['ready']}` again.\n\n"
+                                                     f"{summary.ticket_md({**run.s, 'refine': rf}, self.cfg)}\n"
+                                                     f"{followup.MARKER}")
+        run.set(refine={**rf, "url": url})
         log(f"refine: {key}: {e}; labelled {t['needs_human']}")
 
     def _propose(self, run, issue, key, chk, row):
@@ -639,8 +638,7 @@ class Loop:
             prop, _ = self._llm(run, text, cwd=str(self.root), step="refine", budget_key="refine", model=c["models"]["refine"],
                                 schema=refine.SCHEMA, lean=True, system=prompt("refine-system", max_criteria=rf["max_criteria"]),
                                 tools="", timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
-            self.tr.issue_comment(n, refine.render_comment(prop, chk, bh, n))
-            row["source"] = "llm"
+            row.update(source="llm", url=self.tr.issue_comment(n, refine.render_comment(prop, chk, bh, n)))
             log(f"refine: {key}: proposal posted ({len(prop['criteria'])} criteria, {len(prop['split'])} split, "
                 f"{len(prop['questions'])} questions)")
         if c["tracker"]["labels"]["refine"] not in self.tr.get(n)["labels"]:
@@ -712,7 +710,7 @@ class Loop:
         else:
             log(f"refine: {key}: the proposal has no criteria and no split; answer its questions in the issue")
             return 1
-        run.set(key=key, title=issue["title"], refine_apply={**row, "done": True})
+        run.set(**_ident(issue, key), refine_apply={**row, "done": True})
         return 0
 
     def _trusted_comments(self, n):
@@ -985,7 +983,7 @@ class Loop:
         fresh = run["status"] in (*FRESH, "queued")  # the Check runs once per fresh start (queued: a batch child)
         if run["status"] == "abandoned":
             self._restart(run)
-        run.set(key=key, title=issue["title"], status=IMPLEMENTING)
+        run.set(**_ident(issue, key), status=IMPLEMENTING)
         write_atomic(run.dir / "context.md", ctx)
         labels = c["tracker"]["labels"]
         if labels["wip"] not in self.tr.get(n)["labels"]:
@@ -1047,14 +1045,14 @@ class Loop:
             reason = ((run["failure"] or {}).get("reason") or "unknown").strip()
             folder = os.path.relpath(run.dir, self.root)
             self.tr.set_status(n, "wip", "needs_human")
-            self.tr.issue_comment(n, f"## Needs a human\n\nThe run for {key} failed before any change, so there is no "
+            url = self.tr.issue_comment(n, f"## Needs a human\n\nThe run for {key} failed before any change, so there is no "
                                      f"PR:\n\n```\n{reason[:2000]}\n```\n\nRun folder: `{folder}` (`agent-kit log {n}`). "
                                      f"Fix the cause, then run `agent-kit run --ticket {n}` or set `{labels['ready']}` "
-                                     f"again.\n\n{followup.MARKER}")
+                                     f"again.\n\n{summary.ticket_md(run.s, self.cfg)}\n{followup.MARKER}")
         except RuntimeError as e:
             log(f"{key}: could not report the failure on issue #{n} ({str(e)[:200]}); reconcile retries")
             return
-        run.set(failure_reported={"ts": int(time.time())})
+        run.set(failure_reported={"ts": int(time.time()), "url": url})
         log(f"{key}: labelled {labels['needs_human']}, reason posted on issue #{n}")
 
     # --- blocking questions (loop.questions) --------------------------------
@@ -1070,10 +1068,10 @@ class Loop:
         rnd = (run["question_rounds"] or 0) + 1
         if not items or not q["enabled"] or rnd > q["max_rounds"]:
             return False
-        self.tr.issue_comment(n, questions.comment(issue["key"], n, rnd, items))
+        url = self.tr.issue_comment(n, questions.comment(issue["key"], n, rnd, items))
         self.tr.set_status(n, "wip", "needs_human")
-        run.set(status="questions", question_rounds=rnd,
-                questions=(run["questions"] or []) + [_stamped({"round": rnd, "items": items, "answers": None})])
+        run.set(status="questions", question_rounds=rnd, url=issue.get("url") or run["url"],
+                questions=(run["questions"] or []) + [_stamped({"round": rnd, "items": items, "answers": None, "url": url})])
         log(f"{issue['key']}: {len(items)} question(s) posted on issue #{n} (round {rnd}); "
             "the ticket waits for your answer, the loop goes on")
         return True
@@ -1236,7 +1234,9 @@ class Loop:
 
     def _pr_body(self, issue, impl, run, failure):
         c = self.cfg
-        parts = [f"Closes #{issue['number']}", ""]
+        state = {**run.s, "number": issue["number"], "key": issue.get("key"),
+                 "status": "needs_human" if failure else "pr_open", "failure": failure}
+        parts = [f"Closes #{issue['number']}", "", summary.ticket_md(state, c).rstrip(), ""]
         secs = {s["heading"].strip().lstrip("#").strip().lower(): s["body"] for s in impl.get("pr_sections", [])}
         for h in c["pr"]["sections"]:
             parts += [f"## {h}", "", secs.get(h.lower(), impl.get("summary", "") if h.lower() == "summary" else "-"), ""]
@@ -1268,6 +1268,26 @@ class Loop:
         if failure:
             parts += ["## Needs a human", "", failure["reason"], "", failure.get("details", ""), ""]
         return "\n".join(parts).rstrip() + "\n"
+
+    def _refresh_status(self, run):
+        """Keep the PR body's `## Status` current (summary.ticket_md) after a follow-up changed the run: when the
+        section changed (against pr.md, the last body sent), the live body is read and only the section replaced;
+        pr.md is updated after the edit. A tracker error is logged; the next change retries."""
+        f = run.dir / "pr.md"
+        if not run["pr"] or not f.exists():
+            return
+        md = summary.ticket_md(run.s, self.cfg)
+        if summary.with_status(f.read_text(), md) == f.read_text():
+            return
+        tmp = run.dir / "pr.next.md"
+        try:  # the live body: edits made on GitHub are kept, only the section is replaced
+            write_atomic(tmp, summary.with_status(self.tr.pr_body(run["pr"]), md))
+            self.tr.edit_pr_body(run["pr"], tmp)
+            os.replace(tmp, f)
+            log(f"{run['key']}: PR Status updated")
+        except (RuntimeError, OSError) as e:
+            tmp.unlink(missing_ok=True)
+            log(f"{run['key']}: could not update the PR's Status ({one_line(e)[:200]}); the next change retries")
 
     # --- after the PR is open: review comments and CI ---------------------
     def address(self, run):
@@ -1379,9 +1399,10 @@ class Loop:
             over = {"ts": int(time.time()), "was": "needs_human", "ci_rounds": r["ci_rounds"],
                     "comment_rounds": r["comment_rounds"], "fix_rounds": r["fix_rounds"] or 0,  # fresh allowance
                     "was_cap": r["cap"]}
-            r.set(status="pr_open", ci_rounds=0, comment_rounds=0, cap=None, overrides=(r["overrides"] or []) + [over],
+            r.set(status="pr_open", ci_rounds=0, comment_rounds=0, cap=None, failure=None, overrides=(r["overrides"] or []) + [over],
                   handled_ci=(r["handled_ci"] or [])[:-1])  # the last failure may be retried
             log(f"{r['key']}: needs_human overridden by you: round limits reset for this pass")
+            self._refresh_status(r)
         res = self._address_safely(r)
         if res == "merged":
             self.reconcile()
@@ -1390,8 +1411,11 @@ class Loop:
     def _needs_human(self, run, reason, details=""):
         """Stop following this PR: label the issue, say why on the PR, status needs_human (polls skip it)."""
         self.tr.set_status(run["number"], None, "needs_human")
-        self.tr.comment(run["pr"], f"## Needs a human\n\n{reason}\n\n{details}".rstrip() + f"\n\n{followup.MARKER}")
-        run.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": reason})
+        block = summary.ticket_md({**run.s, "status": "needs_human", "needs_human": {"reason": reason}}, self.cfg)
+        url = self.tr.comment(run["pr"], f"## Needs a human\n\n{reason}\n\n{details}".rstrip()
+                              + f"\n\n{block}\n{followup.MARKER}")
+        run.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": reason, "url": url})
+        self._refresh_status(run)
         log(f"{run['key']}: needs a human: {reason}")
 
     def _fix_ci(self, run, ci, dec):
@@ -1480,6 +1504,7 @@ class Loop:
                 sh(["git", "push", self.remote, run["branch"]], cwd=ws)
             row["result"], row["commit"] = "pushed", out(["git", "rev-parse", "--short", "HEAD"], cwd=ws)
         run.set(status="pr_open", follow_ups=(run["follow_ups"] or []) + [row])
+        self._refresh_status(run)
         log(f"{key}: {step}: {row['result']}" + (f" {row['commit']}" if row.get("commit") else ""))
         if row["result"] == "gates failing":
             self._needs_human(run, f"gates still failing after {step} and its gate fix rounds{self._fix_rounds_note(run)}",
@@ -1515,13 +1540,45 @@ class Loop:
             log(f"trust: {trust.line(self.cfg)}")
             log(f"protected: {protect.line(self.cfg, protect.tracked_files(self.cfg, self.root))}")
             log(f"spend: {spend.line(self.cfg)}")
-        elif self._refused():
-            return 2
         self.run_start = int(os.environ.get(spend.RUN_START_ENV) or time.time())
+        code = None
         try:
-            return self._passes(ticket, wait, max_tickets, dry, retry=wait and not dry)
+            if not dry and self._refused():
+                code = 2
+                return code
+            code = self._passes(ticket, wait, max_tickets, dry, retry=wait and not dry)
         except GaveUp:
-            return 1
+            code = 1
+        finally:  # every exit (an exception too, code None): what this run touched, once, from the parent only
+            if not dry and not os.environ.get(parallel.CHILD_ENV):
+                self._summarize(code)
+        return code
+
+    def _summarize(self, code):
+        """The Done / Not done / Needs you block of the runs this `agent-kit run` touched (its parallel children
+        included): logged, and kept with the exit code in runs.jsonl. Never raises: it must not hide why the run
+        ended."""
+        try:
+            block = summary.build([r.s for r in all_runs(self.cfg) if summary.touched_since(r.s, self.run_start)])
+        except Exception as e:  # a malformed state.json
+            log(f"run summary failed: {one_line(e)[:200]}")
+            return
+        text = summary.render(block)
+        if any(block.values()):
+            log("run summary:")
+            for line in text.splitlines():
+                log("  " + line)
+        else:
+            log(f"run summary: {text}")
+        append_jsonl(runs_dir(self.cfg) / RUNS_LOG, {"ts": self.run_start, "end": int(time.time()), "exit": code,
+                                                     "scope": self.scope_spec, "summary": block})
+
+    def status_block(self):
+        """`agent-kit status`: the block since the last finished `agent-kit run` started (runs.jsonl), open items of
+        any age; only the scope's runs with a scope."""
+        rows = read_jsonl(runs_dir(self.cfg) / RUNS_LOG)
+        since = rows[-1]["ts"] if rows else None
+        return summary.render(summary.for_status([r.s for r in filter(self.in_scope, all_runs(self.cfg))], since))
 
     def _passes(self, ticket, wait, max_tickets, dry, retry):
         done = 0
@@ -1694,10 +1751,10 @@ class Loop:
                 self.workspace(run, issues[num])
             except RuntimeError as e:  # this ticket only; the others still run
                 failed = True
-                run.set(key=issues[num]["key"], title=issues[num]["title"], parallel={**row, "error": str(e)[:500]})
+                run.set(**_ident(issues[num]), parallel={**row, "error": str(e)[:500]})
                 log(f"parallel: #{num} not started: worktree setup failed: {str(e)[:300]}")
                 continue
-            run.set(key=issues[num]["key"], title=issues[num]["title"], status="queued", parallel=row)
+            run.set(**_ident(issues[num]), status="queued", parallel=row)
             started.append(num)
         try:
             res = parallel.run_children({num: self.child_cmd(num) for num in started}, cwd=str(self.root),
@@ -1737,6 +1794,11 @@ def undone_reason(labels, names, done, unmet, run_status, refine_reasons, untrus
     if refine_reasons:
         return "not ready: " + "; ".join(refine_reasons)
     return "ready"
+
+
+def _ident(issue, key=None):
+    """The issue fields every run records: key, title and url (summary.py links the issue)."""
+    return {"key": key or issue["key"], "title": issue["title"], "url": issue.get("url")}
 
 
 def _stamped(entry):

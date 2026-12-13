@@ -55,6 +55,8 @@ gate commands; use Glob, Grep and Read instead of `find` or `cd`.
   fix hint for each failure. Run it first when a run fails for setup reasons.
 - `agent-kit status`: ready, blocked and not-ready (refine) tickets, running PRs, their cost and lock holder.
   Reads only; `status --sync` reconciles first (merged -> done, closed -> abandoned, failed runs reported).
+  Ends with the Done / Not done / Needs you block (each Needs-you item names the action and links it); every
+  `agent-kit run` ends with the same block for the tickets it touched.
   `--keys` (also on `run`, `next`; or `loop.scope`) limits a run to some tickets: keys, `#n`, ranges
   `E18-01..E18-04`, globs `E18-*`; the run stops when the scope is done and lists what it left undone and why.
 - `agent-kit report [--json] [--since <ts>]`: cost, tokens, fix and review rounds, escalated rounds, red/green

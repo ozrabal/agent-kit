@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, tdd, trust
+from . import agentenv, allowlist, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, summary, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -315,9 +315,21 @@ def check_kb_index(ctx):
                              + (" (or set kb.publish_every)" if not every else ""))]
 
 
+def check_needs_you(ctx):
+    """Tickets waiting on you (summary.py Needs you): questions, needs-human, failed runs, refine proposals."""
+    items = summary.build(report.states(runs_dir(ctx.cfg)))["needs_you"]
+    if not items:
+        return [result("needs you", True)]
+    ts = [x["touched"] for x in items if x["touched"]]  # older runs have no touched stamp
+    oldest = f" (oldest {report.ago(min(ts), ctx.now)})" if ts else ""
+    return [warning("needs you", f"{plural(len(items), 'ticket')} need{'s' * (len(items) == 1)} you{oldest}: "
+                                 + ", ".join(f"{x['key']} {x['action']}" for x in items)
+                                 + "; `agent-kit status` has the links")]
+
+
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_triage, check_retries,
+          check_spend, check_triage, check_retries, check_needs_you,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 

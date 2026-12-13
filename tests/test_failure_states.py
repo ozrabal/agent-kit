@@ -354,6 +354,9 @@ class StatusCommand(unittest.TestCase):
                 calls.append("status_lines")
                 return ["READY   #1 x"]
 
+            def status_block(self):
+                return "no tickets touched"
+
         with mock.patch("agentkit.loop.Loop", FakeLoop), redirect_stderr(io.StringIO()), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(cli.main(["status", *args]), 0)
