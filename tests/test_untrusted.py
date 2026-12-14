@@ -190,6 +190,7 @@ class InjectionStops(Repo):
         body = self.tr.comment_of()
         self.assertIn(f"Possible prompt injection reported by {step}:\n- {PLANTED}", body)
         self.assertIn("Nothing was pushed", body)
+        self.assertIn("Check the quoted text (ticket, comment, log or code)", body)
         self.assertIn(".agent/runs/7", body)
         self.assertIn(f"{step}: {untrusted.INJECTION}", self.log)
 

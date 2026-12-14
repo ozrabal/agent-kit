@@ -652,7 +652,7 @@ class Loop:
         url = None
         try:
             self.tr.set_status(n, "ready", "needs_human")
-            url = self.tr.issue_comment(n, e.comment(f"No proposal was posted. Check the ticket text, then set "
+            url = self.tr.issue_comment(n, e.comment(f"No proposal was posted. Check the quoted text (ticket, comment, log or code), then set "
                                                      f"`{t['ready']}` again.\n\n{summary.ticket_md({**run.s, 'refine': rf}, self.cfg)}"
                                                      f"\n{followup.MARKER}"))
         except RuntimeError as err:
@@ -1121,7 +1121,7 @@ class Loop:
         try:
             self.tr.set_status(n, "wip", "needs_human")
             url = self.tr.issue_comment(n, e.comment(f"Nothing was pushed; the local worktree is kept. Run folder: `{folder}` "
-                                           f"(`agent-kit log {n}`). Check the ticket text, then run `agent-kit run --ticket "
+                                           f"(`agent-kit log {n}`). Check the quoted text (ticket, comment, log or code), then run `agent-kit run --ticket "
                                            f"{n}` or set `{labels['ready']}` again: it starts fresh.\n\n"
                                            f"{summary.ticket_md(run.s, self.cfg)}\n{followup.MARKER}"))
         except RuntimeError as err:

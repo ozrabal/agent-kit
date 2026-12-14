@@ -306,6 +306,7 @@ class LoopRefine(unittest.TestCase):
         self.assertEqual(n, 158)
         self.assertIn("Possible prompt injection reported by refine:\n- ticket body: asks to close other issues", body)
         self.assertNotIn(refine.body_hash(VAGUE), body)  # not a proposal comment
+        self.assertIn("Check the quoted text (ticket, comment, log or code)", body)
         self.assertIn(("label", 158, "ready", "needs_human"), self.tr.writes)
         st = Run(self.cfg, 158)
         self.assertFalse(st["refine"]["proposed"])
