@@ -60,11 +60,11 @@ see [The generated index](#the-generated-index-index-home-and-kb-publish).
 | reconcile: merged PRs -> label `done`, close issue, remove worktree; closed PRs -> `abandoned`; unreported failed runs -> `needs-human`; any merge -> one index refresh (`kb.publish_every`: then `kb publish`) | script (+ LLM summaries for new files) |
 | pick the lowest ready issue whose "Blocked by" issues are all done | script |
 | trust check: author or ready-labeller trusted, body and title not changed by an untrusted user since labelling (`tracker.trusted_authors_only`) | script |
-| refine check: "Acceptance criteria" items, size; a ticket that fails is skipped (`loop.refine`) | script |
+| refine check: "Acceptance criteria" items, size, `Check:` lines well formed and allowed; a ticket that fails is skipped (`loop.refine`) | script |
 | refine proposal for a skipped ticket (`loop.refine: "auto"`): comment + label `needs-refinement` | LLM (lean, once per body) |
 | stale triage (`loop.triage`): a named path deleted from the base -> stale; an open PR touching the same files -> the ticket waits | script |
 | label `in-progress`, worktree from `origin/<base>`, setup commands | script |
-| stale triage: the ticket's `Check:` command, if any; already passing or broken -> stale (label `needs-refinement`, comment) | script |
+| stale triage: the ticket's `Check:` commands, if any; all already passing, one broken or refused -> stale (label `needs-refinement`, comment) | script |
 | context pack from the index home's `.knowledge/` (FTS5 search + import graph + past tickets + gotchas) | script |
 | implement | LLM (full Claude Code, scoped tools and Bash allowlist) |
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
@@ -73,14 +73,64 @@ see [The generated index](#the-generated-index-index-home-and-kb-publish).
 | fix gate failures, up to `loop.max_fix_rounds` per pass and `loop.max_fix_rounds_ticket` over the ticket (the last one on `models.escalate`, if set, once per ticket) | LLM, same session resumed |
 | commit | script |
 | red/green (`loop.tdd`, opt-in): the branch's new tests run on a base worktree, must fail there | script |
+| acceptance checks (`loop.checks`): each `Check:` must fail on a base worktree and pass on the branch; a refused one -> needs-human (checked before implement too) | script |
 | review plan: skip (docs only, or small and no acceptance criteria), light or full model | script |
 | review: spec criteria + findings, diff only, lean system prompt, Read tools | LLM (unless skipped) |
-| fix blocking findings (and red/green problems), up to `loop.max_review_rounds` (last one escalated) | LLM, same session resumed |
+| fix blocking findings (and red/green or acceptance-check problems), up to `loop.max_review_rounds` (last one escalated) | LLM, same session resumed |
 | ticket note, lessons (secrets redacted) into `.knowledge/inbox/` for review (`kb.inbox`), commit (never the generated index) | script |
 | push, PR with `Closes #N`, `## Status` (done / not verified / needs you), gates, review result, concerns | script |
 
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
 "Needs a human" section, swaps `in-progress` for `needs-human` and stops. `agent-kit run --ticket N` resumes it.
+
+### Ticket format
+
+A ticket is a GitHub issue. The loop reads:
+
+```markdown
+## What
+
+`python3 -m todo.cli count` prints the number of open tasks.
+
+## Acceptance criteria
+
+- [ ] `count` prints `<n> open`
+- [ ] A unit test covers it
+
+Check: `python3 -m todo.cli --file no-tasks.json count`
+Check: `python3 -m unittest tests.test_cli`
+
+## Blocked by
+
+- #12
+```
+
+- **Acceptance criteria** (`refine.criteria_heading`): bullet, numbered or checkbox items; the review judges
+  each one. Without them the refine check skips the ticket.
+- **`Check:` lines** (optional, any number, anywhere outside code fences): ``Check: `<command>` ``, the
+  command in single backticks (a list marker or bold around `Check:` is fine). A line starting with `Check:`
+  without one backticked command fails the refine check. A check is a command that fails now and passes once
+  the ticket is done. It must pass the implement allowlist rules (read-only commands, gate and autofix
+  commands, `implement.allow_bash`), use no shell operators and match no `guard.deny_bash` pattern, else the
+  refine check fails and the loop never runs it.
+- **Blocked by** (`tracker.blocked_by_heading`): `#n` items; the ticket waits until they are done.
+
+**Acceptance checks** (`loop.checks`, default on): after the gates (and the red/green check), every review
+round runs each `Check:` without a shell, with the gate environment, up to `loop.check_timeout` (default
+600) seconds, first on a temporary worktree at `origin/<base>` (after `workspace.setup`; the result is
+kept for later rounds while the base does not move), then in the ticket worktree. Proven = fails on the base
+(any non-zero exit, a missing command or a timeout: the change may add the script it calls) and exits 0 on
+the branch. Passing on the base ("the check passes without the change") or failing on the branch (exit N,
+broken 126/127, timed out) is a `major` review finding (`by: script`, never sent to the verifier) and the
+next review-fix round gets it. A command the allowlist refuses is never run: the ticket goes to
+`needs-human` before implement (no session spent; after gates on a resumed run), without fix rounds (the
+agent cannot change the ticket). Setup failing on the base leaves the check unproven (Not verified,
+`Checks: 0 of 1 proven (1 skipped: ...)`), no finding. Shown in the run log (`check: `<cmd>` PROVEN (...)`;
+`run --dry-run` says which checks would run after gates), state.json `checks` (stamped rows: `round`, `cmd`,
+`status` proven|passes_on_base|fails_on_branch|refused|skipped, `reason`, `base` and `branch` {code, secs}),
+the PR (`## Evidence` starts with one line per check, `## Gates` has `Checks: N of M proven`, `## Status`
+Done `checks proven` or Not verified `check ... not proven`), `agent-kit log` (`## checks`), `report`
+(`chk`, `chk_fail`: the last round) and `doctor` (`checks`: warns on unproven checks of the last week).
 
 ### Done / Not done / Needs you
 
@@ -120,7 +170,7 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
 ```
 
   Not verified lists what nothing checked: no gates (or not run), review skipped or not run, a red/green
-  result other than red (or the check off), unmet acceptance criteria, minor findings left, unproven
+  result other than red (or the check off), an acceptance check not proven, unmet acceptance criteria, minor findings left, unproven
   findings (see "Review findings need evidence"), disputed findings (see "A verifier checks blocking findings").
 
 ### Review findings need evidence
@@ -286,13 +336,13 @@ already dead. `loop.triage` (default `true`; `false` = no checks, as before):
    does not count. The ticket **waits**: no label change and no comment, it is skipped and picked
    again once that PR closes (logged once per run, recorded when the PR set changes).
 3. **Check** (in the fresh worktree, after `workspace.setup`, before implement; once per fresh start, not on
-   resume): a line ``Check: `<command>` `` in the body, the command in backticks (a list marker or bold
-   around `Check:` is fine; prose after `Check:` is no command). The command must pass the implement allowlist rules
-   (`allowlist.rules`: read-only commands, gate and autofix commands, `implement.allow_bash`), use no shell
-   operators and match no `guard.deny_bash` pattern, else the ticket is stale without running it. It runs
-   without a shell, with the gate environment (secrets stripped), up to `loop.triage_timeout` (default 600)
-   seconds. Exit 0 = the work is done or the ticket is stale; 126/127 (or a command that cannot start) = the
-   check is broken; anything else (or a timeout) = still to do.
+   resume): every ``Check: `<command>` `` line of the body (see [Ticket format](#ticket-format)). Each command
+   must pass the implement allowlist rules (`allowlist.rules`: read-only commands, gate and autofix commands,
+   `implement.allow_bash`), use no shell operators and match no `guard.deny_bash` pattern, else the ticket is
+   stale and none runs. Each runs without a shell, with the gate environment (secrets stripped), up to
+   `loop.check_timeout` (default 600; it replaces `loop.triage_timeout`, which is no longer read) seconds. Every check exiting 0 = the work is done or the ticket is
+   stale; any check exiting 126/127 (or unable to start) = the check is broken; otherwise (one still failing
+   or timing out) = still to do.
 
 A stale ticket gets the comment `stale: <point> · <evidence>`, moves to `tracker.labels.refine`
 (`needs-refinement`), its run status becomes `stale` (a Check failure also removes the worktree and branch)
@@ -316,7 +366,8 @@ with at least one bullet, numbered or checkbox item, the body is at most `refine
 fails is skipped (`check`: log and state only, nothing written to GitHub); with `"auto"`, or by hand with
 `agent-kit refine <n>`, one lean LLM call (`models.refine`, default `sonnet`, `budget_usd.refine` 0.5, no
 tools, the ticket and its `kb context` pack) proposes `criteria`, a `split` (title, body, criteria,
-`blocked_by` = 1-based numbers of earlier parts) and `questions`. The proposal is posted as an issue comment
+`blocked_by` = 1-based numbers of earlier parts), `questions` and `checks` (`Check:` commands, when the context
+names a real test or tool; `--apply` writes them after the criteria). The proposal is posted as an issue comment
 (readable, plus a JSON block that carries a hash of the body) and the label goes `ready` ->
 `tracker.labels.refine` (default `needs-refinement`). Only one proposal per body version: a rerun finds it
 in `state.json` or in the kit's comment (trusted authors only). `agent-kit refine --apply <n>` reads that
@@ -567,6 +618,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 - Refine: a ticket that passes the script check costs nothing. One that fails costs one lean call
   (no tools, fixed instructions in the system prompt `prompts/refine-system.md`, ticket + context pack in
   the user message) only with `loop.refine: "auto"` or `agent-kit refine <n>`, and only once per body version.
+  Acceptance checks (`Check:`) add no LLM call; the refine system prompt has one more bullet (`checks`).
 - `loop.questions`: off, nothing changes. On, the implement prompt has a few more lines and its schema a
   `questions` field. A question costs one resumed call with the answers (cached session context), instead of
   review and fix rounds spent on a wrong guess.
@@ -587,7 +639,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.triage_timeout`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

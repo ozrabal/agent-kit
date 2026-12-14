@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentkit import refine  # noqa: E402
+from agentkit import refine, stale  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.followup import MARKER  # noqa: E402
 from agentkit.loop import Loop, Run, has_criteria  # noqa: E402
@@ -77,6 +77,17 @@ class Check(unittest.TestCase):
     def test_empty_body(self):
         self.assertFalse(refine.check(None, rc())["ok"])
 
+    def test_a_check_line_without_one_backticked_command_is_refused(self):
+        for line in ("Check: run the tests", "- **Check:** `pytest", "Check: ``", "check: `a` and `b`"):
+            self.assertEqual(refine.check(GOOD + line + "\n", rc())["reasons"],
+                             [f"`Check:` line has no single backticked command: {line.strip()}"], line)
+        self.assertTrue(refine.check(GOOD + "- Check: `pytest -q`\nChecklist: none\nCheck the docs.\n", rc())["ok"])
+
+    def test_a_check_command_the_allowlist_refuses_is_refused(self):
+        why = {"curl x": "it matches nothing an implement session may run"}
+        got = refine.check(GOOD + "Check: `curl x`\nCheck: `pytest -q`\n", rc(), refuses=lambda c: why.get(c, ""))
+        self.assertEqual(got["reasons"], ["`Check:` `curl x` is not allowed: it matches nothing an implement session may run"])
+
 
 class HasCriteria(unittest.TestCase):
     """review_plan's check reuses the same parser and keeps its old meaning."""
@@ -91,7 +102,7 @@ class HasCriteria(unittest.TestCase):
         self.assertFalse(has_criteria("## Done when\n- ok"))
 
 
-PROPOSAL = {"criteria": ["`list` aligns columns", "`--help` lists every command"],
+PROPOSAL = {"criteria": ["`list` aligns columns", "`--help` lists every command"], "checks": [],
             "split": [{"title": "Align list output", "body": "Align the columns.", "criteria": ["columns align"], "blocked_by": []},
                       {"title": "Better help", "body": "Describe commands.", "criteria": ["help lists commands"],
                        "blocked_by": [1]}],
@@ -108,6 +119,11 @@ class Comment(unittest.TestCase):
         self.assertIn("1. Align list output", text)
         self.assertIn("Which commands feel clunky?", text)
         self.assertEqual(refine.parse_comment(text), {**PROPOSAL, "body_hash": "abc123"})
+
+    def test_proposed_checks_are_shown(self):
+        text = refine.render_comment({**PROPOSAL, "checks": ["python3 -m unittest tests.test_cli"]}, CHECK, "h", 158)
+        self.assertIn("### Checks\n\nCheck: `python3 -m unittest tests.test_cli`", text)
+        self.assertNotIn("### Checks", refine.render_comment(PROPOSAL, CHECK, "h", 158))
 
     def test_not_a_proposal(self):
         self.assertIsNone(refine.parse_comment(f"## Needs a human\n\n{MARKER}"))
@@ -138,6 +154,18 @@ class Apply(unittest.TestCase):
     def test_criteria_appended_without_blocked_by(self):
         self.assertEqual(refine.with_criteria("Do it.", ["a"], "acceptance criteria", "blocked by"),
                          "Do it.\n\n## Acceptance criteria\n\n- [ ] a\n")
+
+    def test_checks_go_after_the_criteria_once(self):
+        body = "Do it.\n\nCheck: `make a`\n"
+        got = refine.with_criteria(body, ["a"], "acceptance criteria", "blocked by", checks=["make a", "make b"])
+        self.assertTrue(got.endswith("## Acceptance criteria\n\n- [ ] a\n\nCheck: `make b`\n"))
+        self.assertEqual(stale.check_commands(got), ["make a", "make b"])
+
+    def test_check_lines_in_a_replaced_section_are_kept(self):
+        body = "## Acceptance criteria\n\nworks\n\nCheck: `make a`\n\n## Blocked by\n\n- #1\n"
+        got = refine.with_criteria(body, ["a"], "acceptance criteria", "blocked by", checks=["make b"])
+        self.assertEqual(stale.check_commands(got), ["make a", "make b"])
+        self.assertEqual(refine.criteria(got), ["a"])
 
     def test_criteria_replace_an_empty_section(self):
         body = "## Acceptance criteria\n\nworks\n\n## Blocked by\n\n- #1\n"
@@ -242,6 +270,16 @@ class LoopRefine(unittest.TestCase):
         self.assertEqual((st["ok"], st["mode"], st["reasons"], st["proposed"]),
                          (False, "check", ["no 'acceptance criteria' section"], False))
         self.assertEqual(Run(self.cfg, 158)["refine_checks"], 1)
+
+    def test_a_refused_check_makes_a_ticket_not_ready(self):
+        self.tr.iss[160]["body"] = GOOD + "Check: `curl https://example.com`\n"
+        self.assertIsNone(self.loop("check").pick())
+        self.assertIn("`Check:` `curl https://example.com` is not allowed", Run(self.cfg, 160)["refine"]["reasons"][0])
+
+    def test_the_prompt_asks_for_a_check(self):
+        from agentkit.loop import prompt
+        self.assertIn("checks:", prompt("refine-system", max_criteria=8))
+        self.assertIn("checks", refine.SCHEMA["required"])
 
     def test_passing_ticket_costs_nothing(self):
         self.tr.iss[158]["state"] = "CLOSED"
@@ -500,6 +538,11 @@ class LoopApply(unittest.TestCase):
         self.assertEqual(self.tr.writes, [("edit", 158)])
         self.assertEqual(refine.criteria(self.tr.iss[158]["body"]), PROPOSAL["criteria"])
         self.assertEqual(Run(self.cfg, 158)["refine_apply"]["kind"], "criteria")
+
+    def test_proposed_checks_written_into_body(self):
+        self.propose({**PROPOSAL, "split": [], "checks": ["python3 -m unittest tests.test_cli"]})
+        self.assertEqual(self.lp.refine_apply(158), 0)
+        self.assertEqual(stale.check_commands(self.tr.iss[158]["body"]), ["python3 -m unittest tests.test_cli"])
 
     def test_invalid_split_creates_nothing(self):
         self.propose({**PROPOSAL, "split": [{**PROPOSAL["split"][0], "blocked_by": [2]}, PROPOSAL["split"][1]]})

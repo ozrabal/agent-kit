@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, summary, tdd, trust
+from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, summary, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -311,6 +311,23 @@ def check_review_verify(ctx):
     return [info("review verify", note)]
 
 
+def check_checks(ctx):
+    """Ticket `Check:` commands of the last week (the last round of each run): a warning for any that did not prove
+    the change (passes on base, fails on the branch, refused, setup failed on base)."""
+    if not ctx.cfg["loop"]["checks"]:
+        return [info("checks", "loop.checks is off: ticket `Check:` lines are not run after gates")]
+    since = time.time() - RECENT_DAYS * 86400
+    rows = [(st, r) for st in report.states(runs_dir(ctx.cfg)) for r in checks.last(st.get("checks"))
+            if (r.get("ts") or 0) >= since]
+    if not rows:
+        return [result("checks", True)]
+    bad = [f"#{st.get('number')} `{r['cmd']}` {r['status']}" for st, r in rows if checks.unproven([r])]
+    note = f"last {RECENT_DAYS} days: {len(rows) - len(bad)} of {len(rows)} ticket checks proven"
+    if bad:
+        return [warning("checks", f"{note}; not proven: {', '.join(bad)} (`agent-kit log <n>`, ## checks)")]
+    return [info("checks", note)]
+
+
 def check_injection(ctx):
     """Runs (and retros) in the last week where a model reported external text that tried to instruct it: each
     stopped at needs_human; a human must read the ticket, comment or log it quoted."""
@@ -386,7 +403,7 @@ def check_needs_you(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_injection,
+          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 

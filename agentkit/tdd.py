@@ -1,5 +1,6 @@
 """Test-first check: the branch's new or changed tests must fail on the base (red) and pass on
 the branch (green, already known from the gates). Plain git and the test gate; no LLM."""
+import contextlib
 import shutil
 import tempfile
 import time
@@ -23,6 +24,26 @@ def gate(cfg):
         if g["name"] == name if name else "test" in g["name"]:
             return g
     return None
+
+
+@contextlib.contextmanager
+def base_worktree(cfg, ws, upstream, env, name):
+    """A temporary detached worktree of ws at upstream with workspace.setup run in it: yields (path, why setup
+    failed or ""). Always removed."""
+    base = Path(tempfile.mkdtemp(prefix=f"agent-kit-{name}-")) / "base"
+    try:
+        sh(["git", "worktree", "add", "-q", "--detach", str(base), upstream], cwd=ws)
+        failed = ""
+        for cmd in cfg["workspace"]["setup"]:
+            r = sh(fmt(cmd, cfg), cwd=base, env=env, check=False, timeout=1800)
+            if r.returncode != 0:
+                failed = f"setup failed on base: {cmd} (exit {r.returncode})"
+                break
+        yield base, failed
+    finally:
+        sh(["git", "worktree", "remove", "--force", str(base)], cwd=ws, check=False)
+        sh(["git", "worktree", "prune"], cwd=ws, check=False)
+        shutil.rmtree(base.parent, ignore_errors=True)
 
 
 def check(cfg, ws, upstream, exclude=(), run_one=gates.run_one):
@@ -50,22 +71,14 @@ def check(cfg, ws, upstream, exclude=(), run_one=gates.run_one):
         if kb.docs_only(changed, cfg["review"]["skip_paths"]):
             return res("skipped", "docs only", g=g)
         return res("no_tests", "no test files added or changed", g=g)
-    base = Path(tempfile.mkdtemp(prefix="agent-kit-tdd-")) / "base"
     e = agentenv.gate_env(cfg)
-    try:
-        sh(["git", "worktree", "add", "-q", "--detach", str(base), upstream], cwd=ws)
-        for cmd in cfg["workspace"]["setup"]:
-            r = sh(fmt(cmd, cfg), cwd=base, env=e, check=False, timeout=1800)
-            if r.returncode != 0:
-                return res("skipped", f"setup failed on base: {cmd} (exit {r.returncode})", files, g)
+    with base_worktree(cfg, ws, upstream, e, "tdd") as (base, failed):
+        if failed:
+            return res("skipped", failed, files, g)
         for p in files:
             (base / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(Path(ws) / p, base / p)
         r = run_one(g, base, e)
-    finally:
-        sh(["git", "worktree", "remove", "--force", str(base)], cwd=ws, check=False)
-        sh(["git", "worktree", "prune"], cwd=ws, check=False)
-        shutil.rmtree(base.parent, ignore_errors=True)
     if r["ok"]:
         return res("passes_on_base", "tests pass without the change", files, g)
     return res("red", "red on base -> green on branch", files, g)

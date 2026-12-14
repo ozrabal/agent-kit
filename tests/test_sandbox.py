@@ -67,12 +67,25 @@ class StaleTickets(unittest.TestCase):
         import subprocess
         from agentkit import allowlist, stale
         t = self.tickets["Make `done` mark a task as done"]
-        cmd = stale.check_command(t["body"])
+        [cmd] = stale.check_commands(t["body"])
         self.assertEqual(allowlist.refuses(self.cfg, cmd), "")
         import os
         r = subprocess.run(cmd.split(), cwd=ROOT / "sandbox" / "seed", capture_output=True,
                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(r.returncode, 0)
+
+    def test_acceptance_check_ticket_has_an_allowed_check_that_fails_on_the_seed(self):
+        import os
+        import subprocess
+        from agentkit import allowlist, refine, stale
+        t = self.tickets["Add a `count` command"]
+        self.assertTrue(t["ready"])
+        [cmd] = stale.check_commands(t["body"])
+        self.assertEqual(allowlist.refuses(self.cfg, cmd), "")
+        self.assertEqual(refine.check_lines(t["body"], lambda c: allowlist.refuses(self.cfg, c)), [])
+        r = subprocess.run(cmd.split(), cwd=ROOT / "sandbox" / "seed", capture_output=True,
+                           env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertNotIn(r.returncode, (0, 126, 127))  # fails on main: the work is still to do, not stale
 
 
 class SafeDelete(unittest.TestCase):

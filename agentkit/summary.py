@@ -1,7 +1,7 @@
 """The Done / Not done / Needs you block, built from state.json only (no gh, no LLM). The same data feeds the end
 of `agent-kit run`, `agent-kit status`, `report --json` ("summary"), the PR body's `## Status` and the needs-human
 comments. Pure functions; the loop and the CLI read the states and print or post the result."""
-from . import report
+from . import checks, report
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING
 from .tracker import pr_number
 from .util import brief, plural
@@ -169,6 +169,10 @@ def _verified(state, cfg):
         done.append("tests red on base -> green")
     else:
         gaps.append(f"tests: {t.get('reason') or t.get('status')}")
+    rows = checks.last(state.get("checks"))
+    if rows and not checks.unproven(rows):
+        done.append(f"checks proven ({len(rows)} of {len(rows)})")
+    gaps += [f"check `{r['cmd']}` not proven: {r['reason']}" for r in checks.unproven(rows)]
     if kind in ("passed", "not_passed"):
         unmet = sum(1 for c in rv.get("criteria") or [] if not c.get("met"))
         left = [f for f in rv.get("findings") or [] if f.get("severity") not in cfg["review"]["block_on"]]

@@ -13,15 +13,13 @@ import contextlib
 import json
 import os
 import re
-import shlex
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -246,6 +244,7 @@ class Loop:
         self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
         self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
+        self.check_base = {}  # checks.prove base results ("<upstream sha> <cmd>") across review rounds
         self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
         self.run_start = None  # unix ts the `agent-kit run` started (the parent's, in a parallel child): run_max
         self.run_capped = False  # budget_usd.run_max was hit in this process: follow_up ends its pass
@@ -429,7 +428,7 @@ class Loop:
             if not scope.matches(self.scope, key, n):
                 continue
             unmet = [b for b in self.tr.blockers(i) if not self.tr.is_done(self.tr.get(b))]
-            reasons = refine.check(i.get("body"), self.cfg["refine"])["reasons"] if self.cfg["loop"]["refine"] != "off" else []
+            reasons = self._ready(i)["reasons"] if self.cfg["loop"]["refine"] != "off" else []
             why = undone_reason(i["labels"], names, self.tr.is_done(i), unmet, runs.get(n), reasons, untrusted.get(n))
             if why:
                 lines.append(f"#{n} {i['title']}: {why}")
@@ -453,7 +452,7 @@ class Loop:
         if self.scope:
             lines.append(f"SCOPE   {self.scope_spec}")
         for c in self._all_candidates():
-            chk = refine.check(c.get("body"), self.cfg["refine"]) if mode != "off" else {"ok": True}
+            chk = self._ready(c) if mode != "off" else {"ok": True}
             if c.get("untrusted"):
                 lines.append(f"UNTRUSTED #{c['number']} {c['title']}: {c['untrusted']}")
             elif c["unmet"]:
@@ -572,27 +571,34 @@ class Loop:
         run.set(**_ident(issue), status=run["status"] if run["status"] == "abandoned" else "stale")
         self._record_stale(run, point, "stale", evidence)
 
-    def _check_of(self, issue):
-        """(the ticket's `Check:` command or None, why the allowlist refuses it or "")."""
-        cmd = stale.check_command(issue.get("body")) if self.cfg["loop"]["triage"] else None
-        return cmd, allowlist.refuses(self.cfg, cmd) if cmd else ""
+    def _checks_of(self, issue, key):
+        """[(command, why the allowlist refuses it or "")] of the ticket's `Check:` lines; [] when loop.<key> is off
+        (triage: before implement, checks: after gates)."""
+        if not self.cfg["loop"][key]:
+            return []
+        return [(cmd, allowlist.refuses(self.cfg, cmd)) for cmd in stale.check_commands(issue.get("body"))]
 
     def _check_stale(self, run, ws, issue):
-        """The ticket's `Check:` command, in the fresh worktree before implement (loop.triage). Refused by the
-        implement allowlist, already passing (exit 0) or broken (126/127): stale, the worktree and branch removed
-        (branch mode: the checkout goes back to the base first). Any other exit: still to do. True when stale."""
-        cmd, why = self._check_of(issue)
-        if not cmd:
+        """The ticket's `Check:` commands, in the fresh worktree before implement (loop.triage). Any refused by the
+        implement allowlist (then none runs) or broken (126/127), or all already passing (exit 0): stale, the
+        worktree and branch removed (branch mode: the checkout goes back to the base first). Else (one still failing
+        or timing out): still to do. True when stale."""
+        checks = self._checks_of(issue, "triage")
+        if not checks:
             return False
-        if why:
-            evidence = f"`{cmd}` is not allowed: {why}"
+        refused = next(((cmd, why) for cmd, why in checks if why), None)
+        if refused:
+            evidence = f"`{refused[0]}` is not allowed: {refused[1]}"
         else:
-            code, secs = self._run_check(cmd, ws)
-            verdict = stale.check_verdict(code)
-            evidence = f"`{cmd}`: {verdict}" if verdict else (
-                f"`{cmd}`: exit {code} after {secs}s, still to do" if code is not None
-                else f"`{cmd}` timed out after {secs}s: treated as still to do")
-            if not verdict:
+            codes, notes = {}, []
+            for cmd, _ in checks:
+                code, secs = self._run_check(cmd, ws)
+                codes[cmd] = code
+                notes.append(f"`{cmd}`: exit {code} after {secs}s" if code is not None
+                             else f"`{cmd}` timed out after {secs}s")
+            evidence = stale.checks_verdict(codes)
+            if not evidence:
+                evidence = "; ".join(notes) + ": still to do"
                 log(f"triage: #{issue['number']} check {evidence}")
                 self._record_stale(run, stale.CHECK, "go", evidence)
                 return False
@@ -604,20 +610,9 @@ class Loop:
         return True
 
     def _run_check(self, cmd, ws):
-        """(exit code or None on timeout, seconds) of a Check command, run without a shell in ws with the gate env
-        (loop.triage_timeout). A command that cannot start (not found: 127, any other OS error: 126) is broken."""
-        t0 = time.time()
-        try:
-            r = subprocess.run(shlex.split(cmd), cwd=ws, env=agentenv.gate_env(self.cfg, self.environ),
-                               capture_output=True, text=True, timeout=self.cfg["loop"]["triage_timeout"])
-            code = r.returncode
-        except FileNotFoundError:
-            code = 127
-        except OSError:
-            code = 126
-        except subprocess.TimeoutExpired:
-            code = None
-        return code, round(time.time() - t0, 1)
+        """(exit code or None on timeout, seconds) of a Check command (checks.run: no shell, gate env, loop.check_timeout)."""
+        r = checks.run(cmd, ws, agentenv.gate_env(self.cfg, self.environ), self.cfg["loop"]["check_timeout"])
+        return r["code"], r["secs"]
 
     def _told_once(self, n, msg):
         """Log msg once per process (an untrusted or waiting ticket is skipped on every pass)."""
@@ -626,6 +621,10 @@ class Loop:
             log(msg)
 
     # --- refine: is the ticket ready? ----------------------------------------
+    def _ready(self, issue):
+        """refine.check of the ticket body, `Check:` commands judged by the implement allowlist."""
+        return refine.check(issue.get("body"), self.cfg["refine"], lambda cmd: allowlist.refuses(self.cfg, cmd))
+
     def refine(self, issue, mode=None, record=True):
         """The script check (no LLM); on a failure in "auto" mode, one lean LLM proposal posted as a comment and
         the label swapped ready -> refine. At most one proposal per body version (state.json or the kit's
@@ -634,7 +633,7 @@ class Loop:
         mode = mode or c["loop"]["refine"]
         if mode == "off":
             return True
-        chk = refine.check(issue.get("body"), c["refine"])
+        chk = self._ready(issue)
         key = issue.get("key") or self.tr.key(issue)
         if chk["ok"]:
             log(f"refine: {key} ready ({chk['criteria']} criteria)")
@@ -784,7 +783,7 @@ class Loop:
             log(f"refine: {key}: split into {made}; closed as not planned")
         elif prop.get("criteria"):
             self.tr.edit_body(n, refine.with_criteria(issue.get("body"), prop["criteria"], c["refine"]["criteria_heading"],
-                                                      t["blocked_by_heading"]))
+                                                      t["blocked_by_heading"], prop.get("checks") or ()))
             log(f"refine: {key}: {len(prop['criteria'])} criteria written into the body; set {t['labels']['ready']} "
                 "when it is right")
         else:
@@ -1078,10 +1077,12 @@ class Loop:
                              questions=ask)
         if dry:
             print(impl_prompt)
-            cmd, why = self._check_of(issue)
-            if cmd:
-                log(f"triage: {key} Check: would be refused ({why}): stale" if why else
+            for cmd, why in self._checks_of(issue, "triage"):
+                log(f"triage: {key} Check: `{cmd}` would be refused ({why}): stale" if why else
                     f"triage: {key} Check: would run `{cmd}` in the worktree before implement")
+            for cmd, why in self._checks_of(issue, "checks"):
+                if not why:
+                    log(f"checks: {key} Check: `{cmd}` would run after gates (must fail on base, pass on the branch)")
             log(f"dry run: {key} would start; prompt is {len(impl_prompt)} chars (~{len(impl_prompt) // 4} tokens)")
             return True
 
@@ -1148,6 +1149,9 @@ class Loop:
             else:
                 if fresh and not run["session"] and self._check_stale(run, ws, issue):
                     return True  # stale: labelled refine, the loop goes on
+                refused = self._checks_refused(run, issue, 0)
+                if refused:  # no session spent on a ticket whose check can never run
+                    raise RuntimeError(f"{refused['reason']}. {refused['details']}")
                 impl = self._impl(run, ws, impl_prompt, "implement", schema=self._impl_schema(run))
             if self._ask(run, issue, impl):
                 return True
@@ -1311,6 +1315,39 @@ class Loop:
             block.append(f)
             run.set(reviews=(run["reviews"] or [])[:-1] + [rv])
 
+    def _checks_refused(self, run, issue, rnd):
+        """Before implement and after gates: a failure (no fix rounds) when the allowlist refuses a `Check:` command;
+        recorded, never run."""
+        bad = [(c, w) for c, w in self._checks_of(issue, "checks") if w]
+        if not bad:
+            return None
+        rows = [_stamped({"round": rnd, "cmd": c, "status": checks.REFUSED, "reason": w, "base": None, "branch": None})
+                for c, w in bad]
+        run.set(checks=(run["checks"] or []) + rows)
+        for r in rows:
+            log(checks.log_line(r))
+        return checks.refused(bad)
+
+    def _checks(self, run, ws, issue, rv, block, rnd):
+        """The ticket's `Check:` commands at base and on the branch (checks.prove); one not proving the change becomes
+        a blocking finding on rv, like the red/green check. Stamped rows in state.json `checks`."""
+        cmds = [c for c, _ in self._checks_of(issue, "checks")]
+        if not cmds:
+            return
+        res = checks.prove(self.cfg, ws, self.upstream, cmds, self.check_base, self.environ)
+        run.set(checks=(run["checks"] or []) + [_stamped({"round": rnd, **r}) for r in res])
+        found = []
+        for r in res:
+            log(checks.log_line(r))
+            f = checks.finding(r)
+            if f:
+                found.append(f)
+        if found:
+            rv["findings"] = (rv.get("findings") or []) + found
+            rv["pass"] = False
+            block.extend(found)
+            run.set(reviews=(run["reviews"] or [])[:-1] + [rv])
+
     def _gate_rounds(self, run, ws, key):
         """Gates, then resumed fix rounds while they fail: up to loop.max_fix_rounds in this pass and what is left of
         loop.max_fix_rounds_ticket (state.json fix_rounds counts every pass). Returns the last report."""
@@ -1352,13 +1389,14 @@ class Loop:
             if not rep["ok"]:
                 return {"reason": "gates still failing after fix rounds" + self._fix_rounds_note(run),
                         "details": gates.render(rep)}
-            failure = self._changes_protected(run, ws, issue)
+            failure = self._changes_protected(run, ws, issue) or self._checks_refused(run, issue, review_round)
             if failure:
                 return failure
             self._commit(ws, f"{key}: {issue['title'].split(':', 1)[-1].strip()}" if review_round == 0
                          else f"{key}: address review round {review_round}")
             rv, block, unmet = self._review(run, ws, issue)
             self._tdd(run, ws, rv, block)
+            self._checks(run, ws, issue, rv, block, review_round)
             if rv["pass"]:
                 return None
             if review_round >= c["loop"]["max_review_rounds"]:
@@ -1419,12 +1457,21 @@ class Loop:
                  "status": "needs_human" if failure else "pr_open", "failure": failure}
         parts = [f"Closes #{issue['number']}", "", summary.ticket_md(state, c).rstrip(), ""]
         secs = {s["heading"].strip().lstrip("#").strip().lower(): s["body"] for s in impl.get("pr_sections", [])}
+        rows = checks.last(run["checks"])
+        evidence = "\n".join(checks.evidence_lines(rows))
         for h in c["pr"]["sections"]:
-            parts += [f"## {h}", "", secs.get(h.lower(), impl.get("summary", "") if h.lower() == "summary" else "-"), ""]
+            text = secs.get(h.lower(), impl.get("summary", "") if h.lower() == "summary" else "-")
+            if h.lower() == "evidence" and evidence:  # script lines first, then the agent's own evidence
+                text, evidence = evidence + ("" if text == "-" else "\n\n" + text), ""
+            parts += [f"## {h}", "", text, ""]
+        if evidence:  # pr.sections has no Evidence: the check results get their own
+            parts += ["## Evidence", "", evidence, ""]
         rep = run["gates"]
         lines = [f"- {'pass' if r['ok'] else 'FAIL'}: {r['name']}" for r in (rep or {}).get("results", [])]
         if run["tdd"]:
             lines.append(f"- {tdd.line(run['tdd'])}")
+        if checks.gates_line(rows):
+            lines.append(f"- {checks.gates_line(rows)}")
         if lines:
             parts += ["## Gates", "", "\n".join(lines), ""]
         reviews = run["reviews"] or []

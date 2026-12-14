@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import inbox, kbhome, spend
+from . import checks, inbox, kbhome, spend
 from .followup import poll_text
 from .llm import step_kind
 from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
@@ -18,10 +18,11 @@ REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "revie
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
+CHECKS = ("checks", "checks_failed")  # ticket `Check:` commands in the last round; not proven (or refused)
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
 MONEY = ("usd", "review_usd", "verify_usd", "triage_usd", "refine_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE, *CHECKS,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -123,6 +124,12 @@ def refine_counts(state, calls):
             "refine_applied": 1 if ap.get("done") else 0, "split_created": len(ap.get("created") or [])}
 
 
+def check_counts(state):
+    """Ticket checks of the last round (checks.last): how many, how many did not prove the change."""
+    rows = checks.last(state.get("checks"))
+    return {"checks": len(rows), "checks_failed": len(checks.unproven(rows))}
+
+
 def parallel_counts(state):
     events = [x.get("event") for x in state.get("locks") or []]
     batch = (state.get("parallel") or {}).get("batch") or []
@@ -147,7 +154,7 @@ def newer(rows, since):
 
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
-                 "overrides", "stale", "injection")  # state.json lists whose entries carry a ts
+                 "overrides", "stale", "injection", "checks")  # state.json lists whose entries carry a ts
 STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons")  # one dict with a ts, the last recorded
 
 
@@ -188,6 +195,7 @@ def collect(runs_dir, since=None):
         row.update(refine_counts(state, calls))
         row.update(parallel_counts(state))
         row.update(stale_counts(state))
+        row.update(check_counts(state))
         row.update(hook_counts(hook_rows, state))
         row.update({t: sum(c.get(t) or 0 for c in calls) for t in TOKENS})
         rows.append(row)
@@ -203,7 +211,7 @@ COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
-           ("hooks", "hook_calls"), ("edit_blk", "edit_blocks"), ("stop_blk", "stop_blocks"), ("guard_blk", "guard_blocks"), ("gates_blk", "gates_blocks"), ("repeat_blk", "repeat_blocks"), ("hook_err", "hook_errors"), *((t, t) for t in TOKENS)]
+           ("chk", "checks"), ("chk_fail", "checks_failed"), ("hooks", "hook_calls"), ("edit_blk", "edit_blocks"), ("stop_blk", "stop_blocks"), ("guard_blk", "guard_blocks"), ("gates_blk", "gates_blocks"), ("repeat_blk", "repeat_blocks"), ("hook_err", "hook_errors"), *((t, t) for t in TOKENS)]
 
 
 def retro_line(runs_dir):
@@ -321,6 +329,9 @@ def run_lines(state, labels=None):
         lines += [f"{i}. {t['status'].upper()}{' gate ' + t['gate'] if t.get('gate') else ''}, {t['secs']}s: "
                   f"{t['reason']}" + (f" ({', '.join(t['files'])})" if t.get("files") else "")
                   for i, t in enumerate(state["tdd_checks"], 1)]
+    if state.get("checks"):
+        lines.append("## checks")
+        lines += [f"round {r.get('round') or 0}: `{r['cmd']}` {r['status'].upper()}: {r['reason']}" for r in state["checks"]]
     if state.get("escalations"):
         lines.append("## escalations")
         lines += [f"{e['step']} -> {e['model']}: {e['reason']}" for e in state["escalations"]]

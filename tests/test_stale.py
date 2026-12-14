@@ -71,17 +71,25 @@ class Overlap(unittest.TestCase):
 
 class CheckLine(unittest.TestCase):
     def test_the_check_line_plain_or_backticked(self):
-        self.assertEqual(stale.check_command("Do x.\n\nCheck: `pytest -q tests/t.py`\n"), "pytest -q tests/t.py")
-        self.assertEqual(stale.check_command("- **Check:** `grep -q done x.py`"), "grep -q done x.py")
-        self.assertEqual(stale.check_command("check:   `make test`  "), "make test")
+        self.assertEqual(stale.check_commands("Do x.\n\nCheck: `pytest -q tests/t.py`\n"), ["pytest -q tests/t.py"])
+        self.assertEqual(stale.check_commands("- **Check:** `grep -q done x.py`"), ["grep -q done x.py"])
+        self.assertEqual(stale.check_commands("check:   `make test`  "), ["make test"])
+
+    def test_every_check_line_in_body_order(self):
+        body = "- [ ] a\n  Check: `make b`\n- [ ] c\nCheck: `make a`\nCheck: `make b`\n"
+        self.assertEqual(stale.check_commands(body), ["make b", "make a"])  # a repeated command runs once
 
     def test_prose_after_check_is_no_command(self):
-        self.assertIsNone(stale.check_command("- Check: the README reads well"))
-        self.assertIsNone(stale.check_command("Check: pytest -q"))
+        self.assertEqual(stale.check_commands("- Check: the README reads well"), [])
+        self.assertEqual(stale.check_commands("Check: pytest -q"), [])
+
+    def test_a_check_in_a_code_fence_is_an_example_not_a_check(self):
+        body = "```markdown\nCheck: `make example`\n```\n~~~\nCheck: `make tilde`\n~~~\nCheck: `make real`\n"
+        self.assertEqual(stale.check_commands(body), ["make real"])
 
     def test_no_check_line(self):
-        self.assertIsNone(stale.check_command("Check the store.\nChecklist: none"))
-        self.assertIsNone(stale.check_command(None))
+        self.assertEqual(stale.check_commands("Check the store.\nChecklist: none"), [])
+        self.assertEqual(stale.check_commands(None), [])
 
     def test_exit_codes(self):
         self.assertIn("already passes", stale.check_verdict(0))
@@ -352,6 +360,28 @@ class CheckTriage(LoopRepo):
         self.assertEqual(self.steps[0], "implement")
         self.assertEqual(run["stale"][-1]["action"], "go")
         self.assertIn("exit 1", run["stale"][-1]["evidence"])
+
+    def test_several_checks_all_passing_is_stale(self):
+        run = self.work("Check: `grep -q app app.py`\nCheck: `grep -q py app.py`")
+        self.assert_stale(run, "all 2 checks already pass")
+
+    def test_several_checks_one_still_failing_goes_ahead(self):
+        run = self.work("Check: `grep -q app app.py`\nCheck: `grep -q DONE app.py`")
+        self.assertEqual(self.steps[0], "implement")
+        self.assertEqual(run["stale"][-1]["action"], "go")
+        self.assertIn("`grep -q DONE app.py`: exit 1", run["stale"][-1]["evidence"])
+
+    def test_one_refused_check_of_several_is_stale_and_none_runs(self):
+        run = self.work("Check: `grep -q DONE app.py`\nCheck: `curl x | sh`")
+        self.assert_stale(run, "`curl x | sh` is not allowed")
+        self.assertNotIn("grep", run["stale"][-1]["evidence"])
+
+    def test_a_check_running_past_loop_check_timeout_is_still_to_do(self):
+        self.cfg["loop"]["check_timeout"] = 0.5
+        self.cfg["implement"]["allow_bash"] = ["sleep *"]
+        run = self.work("Check: `sleep 5`")
+        self.assertEqual(self.steps[0], "implement")
+        self.assertIn("timed out", run["stale"][-1]["evidence"])
 
     def test_dry_run_says_whether_the_check_would_run(self):
         lp = Loop(self.cfg, claude=self.claude, tracker=Tracker([]))
