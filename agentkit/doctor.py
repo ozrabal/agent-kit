@@ -289,6 +289,28 @@ def check_review_evidence(ctx):
     return [info("review evidence", note)]
 
 
+REFUTED_SHARE, REFUTED_MIN = 0.25, 4  # check_review_verify warns at this share of at least this many verified findings
+
+
+def check_review_verify(ctx):
+    """Blocking findings the verifier checked in the last week (loop._verify); a warning when it refuted a large
+    share: the review model reports problems the code does not have."""
+    if not ctx.cfg["review"]["verify"]:
+        return [info("review verify", "review.verify is off: blocking findings are not verified")]
+    since = time.time() - RECENT_DAYS * 86400
+    n = report.verdict_counts([f for st in report.states(runs_dir(ctx.cfg)) for rv in st.get("reviews") or []
+                               if (rv.get("ts") or 0) >= since for f in rv.get("findings") or []])
+    done, bad, left = n[report.CONFIRMED] + n[report.REFUTED] + n[report.UNDECIDED], n[report.REFUTED], n[report.UNVERIFIED]
+    if not done + left:
+        return [result("review verify", True)]
+    note = (f"last {RECENT_DAYS} days: {bad} of {done} verified blocking findings refuted ({n[report.CONFIRMED]} "
+            f"confirmed, {n[report.UNDECIDED]} undecided)" + (f"; {left} unverified (review.verify_max, errors or caps)" if left else ""))
+    if done >= REFUTED_MIN and bad / done >= REFUTED_SHARE:
+        return [warning("review verify", f"{note}; the review model reports problems the code does not have: try a "
+                                         "stronger models.review / models.review_light, see the review-*.log and verify-*.log of those runs")]
+    return [info("review verify", note)]
+
+
 def check_injection(ctx):
     """Runs (and retros) in the last week where a model reported external text that tried to instruct it: each
     stopped at needs_human; a human must read the ticket, comment or log it quoted."""
@@ -364,7 +386,7 @@ def check_needs_you(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_injection,
+          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 

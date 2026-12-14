@@ -121,7 +121,7 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
 
   Not verified lists what nothing checked: no gates (or not run), review skipped or not run, a red/green
   result other than red (or the check off), unmet acceptance criteria, minor findings left, unproven
-  findings (see "Review findings need evidence").
+  findings (see "Review findings need evidence"), disputed findings (see "A verifier checks blocking findings").
 
 ### Review findings need evidence
 
@@ -142,6 +142,30 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
   (`review evidence`: a warning when at least 25% of at least 4 blocking findings of the review model in the
   last 7 days were unproven, i.e. it skips the rule; the script's red/green and protected-file findings,
   `by: script`, are left out).
+
+### A verifier checks blocking findings
+
+- One reviewer decides whether a round fails, and a false `blocker` / `major` costs a fix round that may make
+  the code worse. So after the review, each blocking finding of the review model (not `by: script`, not one
+  already downgraded as unproven) goes to a fresh lean call (`verify:<round>-<n>`, `models.verify`, default `sonnet`,
+  `budget_usd.verify`, default `0.3`, tools `review.tools`, no session history). It sees only the claim
+  (`where`, `evidence`, `issue` in `<findings>`, never the reviewer's `fix`, the ticket, the criteria or the
+  other findings) and the diff of that one file (`<diff>`), and may Read/Grep/Glob the checkout. Its
+  instructions are a stable system prompt (`prompts/verify-system.md`), so calls after the first read it from
+  the prompt cache.
+- It answers `CONFIRMED` (`confirmed`), `REFUTED` (`doesnt_exist`, `already_handled`, `not_in_diff`,
+  `wrong_claim`) or `UNDECIDED` (`cannot_tell`) with a one-line note; the verdict is kept on the finding
+  (`verify` in `state.json` `reviews`). Only `REFUTED` findings with a refuting reason stop blocking: they start no fix round and are
+  never sent to one. One call per finding, in order, up to `review.verify_max` (default `5`) per round; the
+  rest, a failed call and everything after a spend cap get `UNVERIFIED` and still block. Unmet acceptance
+  criteria are not verified. `review.verify: false` turns it off (today's behaviour).
+- Shown in the run log (`verify: `a.py:3` REFUTED (doesnt_exist): ...`, `verify: 1 confirmed, 1 refuted, 0
+  undecided`, `review: PASS (..., 1 disputed)`), the PR (`Automated review`: "Disputed (refuted by the
+  verifier, not fixed: check them)", from every round; `## Status` "Not verified: 1 disputed finding"), the needs-human details
+  when the review still fails, `agent-kit log <n>` (`## review plan`: `verify: REFUTED `a.py:3`
+  (already_handled)`), `agent-kit report` (`vf_conf`, `vf_ref`, `vf_usd`) and `doctor` (`review verify`: a
+  warning when at least 25% of at least 4 verified findings in the last 7 days were refuted, i.e. the review
+  model reports problems the code does not have).
 
 ### External text is data (prompt injection)
 
@@ -701,7 +725,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   "*.txt"]`), `skip_under_lines` (default `0` = never skip by size), `risky_paths` (default `[]`,
   e.g. `["**/auth/**", "**/migrations/**"]`), `light_max_lines` (default `300`). Models:
   `models.review` (default `opus`) and `models.review_light` (default `sonnet`); both use
-  `budget_usd.review`. Globs as for rules: `*` crosses folders, `**/x` also matches `x`, `a/**/b` also matches `a/b`.
+  `budget_usd.review`. `verify` (default `true`) and `verify_max` (default `5`): the verifier of blocking
+  findings, `models.verify` / `budget_usd.verify` (see "A verifier checks blocking findings"). Globs as for rules: `*` crosses folders, `**/x` also matches `x`, `a/**/b` also matches `a/b`.
 - `loop.tdd` (opt-in, `enabled: false`): after the gates pass, the test files the branch added or
   changed (matching `test_paths`, default `["tests/**", "**/*_test.*", "**/test_*.*", "**/*.test.*",
   "**/*.spec.*"]`) are copied into a temporary worktree at `origin/<base>` (system temp dir,

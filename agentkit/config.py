@@ -70,12 +70,12 @@ DEFAULTS = {
     },
     # escalate: model for the last gate-fix and the last review-fix round (null = models.implement)
     "models": {"implement": "sonnet", "review": "opus", "review_light": "sonnet", "summarize": "haiku",
-               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet"},
+               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet"},
     "effort": {"implement": None, "review": None, "summarize": "low", "retro": None},
     # per call (--max-budget-usd); ticket_max: a ticket's total (cost.jsonl), run_max: one `agent-kit run`'s total
     # (parallel children included); null = no cap. A call gets at most what is left; nothing left: needs_human
     "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5,
-                   "ticket_max": 20, "run_max": None},
+                   "verify": 0.3, "ticket_max": 20, "run_max": None},
     # max_turns per step kind (implement, fix-gates, review, ...) or group (fix, answer): passed as --max-turns
     "limits": {"max_turns": {}},
     # agent-kit retro: a group is "repeated" in >= min_runs runs; error_lines per failing gate; top items
@@ -98,6 +98,10 @@ DEFAULTS = {
         "skip_under_lines": 0,  # skip at or under this many lines (0 = never), unless criteria
         "risky_paths": [],  # any changed file matches: models.review
         "light_max_lines": 300,  # above this: models.review, else models.review_light
+        # a fresh lean call (models.verify) checks each blocking finding against its file's diff; REFUTED ones do
+        # not fail the round (PR body: Disputed). Up to verify_max per round; the rest still block
+        "verify": True,
+        "verify_max": 5,
     },
     "pr": {"sections": ["Summary", "Evidence"], "include_review": True, "draft_on_fail": True,
            "post_replies": False,

@@ -13,13 +13,14 @@ from .util import one_line, plural, read_json, read_jsonl
 TOKENS = ("in", "cache_r", "out")
 HOOKS = ("hook_calls", "edit_blocks", "stop_blocks", "guard_blocks", "gates_blocks", "repeat_blocks", "hook_errors")  # gates: in-session `agent-kit gates`
 REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "review_in", "review_cache_r",
-           "review_unproven")  # unproven: blocking findings downgraded for lack of file:line or evidence (loop.prove)
+           "review_unproven",  # unproven: blocking findings downgraded for lack of file:line or evidence (loop.prove)
+           "verify_confirmed", "verify_refuted", "verify_usd")  # the verifier of blocking findings (loop._verify)
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
-MONEY = ("usd", "review_usd", "triage_usd", "refine_usd")  # shown with two decimals
+MONEY = ("usd", "review_usd", "verify_usd", "triage_usd", "refine_usd")  # shown with two decimals
 METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
@@ -50,15 +51,58 @@ def unproven(findings):
     return sum(1 for f in findings or [] if f.get("unproven"))
 
 
+CONFIRMED, REFUTED, UNDECIDED = "CONFIRMED", "REFUTED", "UNDECIDED"  # the verifier's verdicts (loop.VERIFY_SCHEMA)
+UNVERIFIED = "UNVERIFIED"  # the loop's: not checked (review.verify_max, a failed call, a spend cap, a bad answer)
+VERDICTS = (CONFIRMED, REFUTED, UNDECIDED, UNVERIFIED)
+
+
+def verdict_counts(findings):
+    """{verdict: how many findings got it} for every verdict in VERDICTS (loop._verify)."""
+    got = [(f.get("verify") or {}).get("verdict") for f in findings or []]
+    return {v: got.count(v) for v in VERDICTS}
+
+
+def disputed(findings):
+    """The review findings the verifier refuted (loop._verify): they do not fail a round."""
+    return [f for f in findings or [] if (f.get("verify") or {}).get("verdict") == REFUTED]
+
+
+def disputed_all(reviews):
+    """The refuted findings of every review round; a finding (file:line and issue) reported again counts with its
+    last verdict."""
+    last = {}
+    for rv in reviews or []:
+        for f in rv.get("findings") or []:
+            if f.get("verify"):
+                last[(finding_at(f), f.get("issue"))] = f
+    return disputed(last.values())
+
+
+def disputed_md(findings):
+    """The refuted findings as a list for the PR body and the needs-human details; "" when none."""
+    fs = disputed(findings)
+    return "\n".join(["Disputed (refuted by the verifier, not fixed: check them):"] + [
+        f"- [{f['severity']}] `{finding_at(f)}`: {f['issue']} ({f['verify']['reason']}: {f['verify'].get('note') or '-'})"
+        for f in fs]) if fs else ""
+
+
+def blocking(findings, block_on):
+    """The findings that fail a round: severity in block_on, not refuted by the verifier."""
+    return [f for f in findings or [] if f.get("severity") in block_on and (f.get("verify") or {}).get("verdict") != REFUTED]
+
+
 def review_counts(state, calls):
     """Review decisions (the plan on each state.json review) by tier, what the review calls cost, and the findings
     downgraded as unproven."""
     tiers = [rv["plan"].get("tier") for rv in state.get("reviews") or [] if rv.get("plan")]
     rv = [c for c in calls if step_kind(c) == "review"]
+    verdicts = verdict_counts([f for r in state.get("reviews") or [] for f in r.get("findings") or []])
     return {"review_skipped": tiers.count("skip"), "review_light": tiers.count("light"),
             "review_full": tiers.count("full"), "review_usd": round(sum(c.get("usd") or 0 for c in rv), 4),
             "review_in": sum(c.get("in") or 0 for c in rv), "review_cache_r": sum(c.get("cache_r") or 0 for c in rv),
-            "review_unproven": sum(unproven(r.get("findings")) for r in state.get("reviews") or [])}
+            "review_unproven": sum(unproven(r.get("findings")) for r in state.get("reviews") or []),
+            "verify_confirmed": verdicts[CONFIRMED], "verify_refuted": verdicts[REFUTED],
+            "verify_usd": round(sum(c.get("usd") or 0 for c in calls if step_kind(c) == "verify"), 4)}
 
 
 def follow_counts(state, calls):
@@ -154,7 +198,8 @@ def collect(runs_dir, since=None):
 COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "capped"), ("calls", "calls"), ("fix", "fix_rounds"),
            ("review", "review_rounds"), ("escal", "escalated"), ("inject", "injection"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
-           ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
+           ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("vf_conf", "verify_confirmed"),
+           ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
