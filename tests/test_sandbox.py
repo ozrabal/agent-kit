@@ -78,7 +78,7 @@ class StaleTickets(unittest.TestCase):
         import os
         import subprocess
         from agentkit import allowlist, refine, stale
-        t = self.tickets["Add a `count` command"]
+        t = self.tickets["Add a `clear` command"]
         self.assertTrue(t["ready"])
         [cmd] = stale.check_commands(t["body"])
         self.assertEqual(allowlist.refuses(self.cfg, cmd), "")

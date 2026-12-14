@@ -54,9 +54,9 @@
     "body": "## What\n\nIn `todo/stats.py` add `percent_done(tasks)`: the share of done tasks as a whole number from 0 to 100 (rounded down; 0 when there are no tasks). Put it at the end of the file, after `counts`.\n\n## Acceptance criteria\n\n- `percent_done([])` returns 0\n- One done task of three returns 33\n- A unit test covers both cases\n\n## Blocked by\n\nNone (can start immediately)\n"
   },
   {
-    "title": "Add a `count` command",
+    "title": "Add a `clear` command",
     "ready": true,
     "probe": "Runnable acceptance check: its `Check:` fails on main (no `count` command) and must pass on the branch. Expected: after gates the check runs on a temp base worktree (fails) and in the ticket worktree (passes): `check: ... PROVEN` in the log, the PR `## Evidence` starts with the check line, `## Gates` says `Checks: 1 of 1 proven`. Free: `run --dry-run --ticket <n>` says it would run after gates.",
-    "body": "## What\n\n`python3 -m todo.cli count` prints the number of open (not done) tasks, e.g. `2 open`.\n\n## Acceptance criteria\n\n- `count` prints `<n> open` for the tasks not done\n- An empty or missing file prints `0 open`\n- A unit test covers both cases\n\nCheck: `python3 -m todo.cli --file no-tasks.json count`\n\n## Blocked by\n\nNone (can start immediately)\n"
+    "body": "## What\n\n`python3 -m todo.cli clear` removes the done tasks from the store and prints how many it removed, e.g. `cleared 2`.\n\n## Acceptance criteria\n\n- `clear` removes every done task and keeps the others\n- An empty or missing file prints `cleared 0`\n- A unit test covers both cases\n\nCheck: `python3 -m todo.cli --file no-tasks.json clear`\n\n## Blocked by\n\nNone (can start immediately)\n"
   }
 ]
