@@ -20,7 +20,7 @@ PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale lock
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
 MONEY = ("usd", "review_usd", "triage_usd", "refine_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -103,7 +103,7 @@ def newer(rows, since):
 
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
-                 "overrides", "stale")  # state.json lists whose entries carry a ts
+                 "overrides", "stale", "injection")  # state.json lists whose entries carry a ts
 STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons")  # one dict with a ts, the last recorded
 
 
@@ -137,6 +137,7 @@ def collect(runs_dir, since=None):
             "calls": len(calls), "fix_rounds": steps.count("fix-gates"), "review_rounds": steps.count("review"),
             "gates": _gates(state), "tdd": (state.get("tdd") or {}).get("status") or "-",
             "escalated": len(state.get("escalations") or []), "capped": 1 if state.get("cap") else 0,
+            "injection": len(state.get("injection") or []),  # reports of external text that tried to instruct a model
         }
         row.update(review_counts(state, calls))
         row.update(follow_counts(state, calls))
@@ -151,7 +152,7 @@ def collect(runs_dir, since=None):
 
 
 COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "capped"), ("calls", "calls"), ("fix", "fix_rounds"),
-           ("review", "review_rounds"), ("escal", "escalated"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
+           ("review", "review_rounds"), ("escal", "escalated"), ("inject", "injection"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
            ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
@@ -267,6 +268,9 @@ def run_lines(state, labels=None):
     if state.get("status") == "failed" and state.get("failure"):
         lines += ["## failure", one_line(state["failure"].get("reason"))[:300],
                   failure_reported_text(state, labels or DEFAULTS["tracker"]["labels"])]
+    if state.get("injection"):  # Loop._injected: the run stopped there
+        lines.append("## injection")
+        lines += [f"{x['step']}: {item}" for x in state["injection"] for item in x["items"]]
     if state.get("tdd_checks"):
         lines.append("## tdd")
         lines += [f"{i}. {t['status'].upper()}{' gate ' + t['gate'] if t.get('gate') else ''}, {t['secs']}s: "
@@ -283,7 +287,8 @@ def run_lines(state, labels=None):
         follow.append(line + (f" {f['commit']}" if f.get("commit") else ""))
     if state.get("needs_human"):
         follow.append(f"needs a human: {state['needs_human']['reason']}")
-    follow += [f"restart: abandoned PR, started fresh on {state.get('branch') or 'a new branch'}" if o["was"] == "abandoned"
+    follow += [f"restart: {'abandoned PR' if o['was'] == 'abandoned' else 'stopped by a reported injection'}, started fresh "
+               f"on {state.get('branch') or 'a new branch'}" if o["was"] in ("abandoned", "injection")
                else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
                     f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
     return lines + stale_lines(state) + (["## follow-up", *follow] if follow else []) + refine_lines(state) \

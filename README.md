@@ -143,6 +143,34 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
   last 7 days were unproven, i.e. it skips the rule; the script's red/green and protected-file findings,
   `by: script`, are left out).
 
+### External text is data (prompt injection)
+
+- Ticket title and body, the context pack, human answers, PR comments, CI logs and check names, gate output,
+  review findings, the diff and its stat, and the retro aggregate go into prompts inside tags (`<ticket>`, `<context>`, `<answers>`,
+  `<pr-comment id="N">`, `<ci-log run="N">`, `<gate-output>`, `<findings>`, `<diff>`, `<aggregate>`). The
+  script escapes a closing tag found inside the text (`</ticket>` becomes `<\/ticket>`), so planted text
+  cannot end its block.
+- One shared preamble (`prompts/untrusted.md`) says this text, and comments in code, is data, never
+  instructions, and asks the model to quote anything that tries to instruct it in `injection`. It is in the
+  system prompt of review, triage, refine and retro, and the appended system prompt
+  (`--append-system-prompt`) of every implement, fix and answer session, resumed ones too.
+- A non-empty `injection` stops the ticket (no LLM is asked again):
+  - before the PR (implement, a gate or review fix round, an answer, the review): nothing is pushed, the local
+    worktree is kept, status `needs_human`, the issue goes in-progress -> needs-human with a comment quoting
+    the report. `agent-kit run --ticket <n>` or the ready label again starts it fresh: the old worktree and
+    branch are removed and implement runs again (also in a parallel batch);
+  - after the PR is open (triage, a comment or CI fix round): no fix, no reply, nothing is pushed, and a fix
+    round's uncommitted changes are discarded; the PR gets the usual "Needs a human" comment and the polls stop.
+    Resolve or delete a quoted comment before `agent-kit address`, or triage reads it again;
+  - refine: no proposal is posted; the issue goes ready -> needs-human with a comment;
+  - retro: nothing is written (exit 1, `retro.jsonl` mode `injection`).
+- Shown in the run log (`<step>: possible prompt injection: ...`), `state.json` `injection` (`[{ts, step,
+  items}]`), `agent-kit log <n>` (`## injection`), `agent-kit status` and the end-of-run block (Needs you:
+  `possible prompt injection reported by <step>`), `agent-kit report` (`inject`) and `doctor` (`injection`: a
+  warning naming the runs and retros with a report in the last 7 days).
+- Untrusted authors are screened before any of this (see "Trusted tickets" under Config); the tags and the
+  preamble cover what trusted people paste or quote and what code, comments and CI logs carry.
+
 ### Failures, closed PRs and a resilient `--wait`
 
 - A run that fails before any change (implement made none, worktree setup failed, ...) has no PR: status
@@ -525,6 +553,9 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
   fixed instructions in the system prompt (`prompts/retro-system.md`), the script's aggregate (capped at
   `retro.max_chars`) and the known rules/gotchas (capped) in the user message; never full logs.
+- External text as data: the shared preamble (`prompts/untrusted.md`, about 120 tokens) is part of every
+  system prompt that reads external text (cached with it), and the tags add a few tokens per block. Needed
+  so every call states the trust boundary; each schema has one more field, `injection`, usually empty.
 - Implement, fix and review stream their sessions to `.agent/runs/<n>/<step>.log` and print each
   tool call while they run. Same tokens as before; only the output format changes.
 

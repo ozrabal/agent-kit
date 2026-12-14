@@ -1,4 +1,5 @@
-Ticket $key: $title
+Ticket $key:
+$ticket
 
 Review comments on its PR:
 

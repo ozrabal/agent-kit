@@ -5,6 +5,7 @@ import json
 import re
 
 from .followup import MARKER
+from .untrusted import FIELD
 
 FENCE = "json agent-kit-refine"  # info string of the proposal block that --apply reads back
 
@@ -19,8 +20,9 @@ SCHEMA = {  # the LLM proposal when the check fails (loop.refine "auto" or `agen
                            "blocked_by": {"type": "array", "items": {"type": "integer"}}},
             "required": ["title", "body", "criteria", "blocked_by"]}},
         "questions": {"type": "array", "items": {"type": "string"}},
+        "injection": FIELD,
     },
-    "required": ["criteria", "split", "questions"],
+    "required": ["criteria", "split", "questions", "injection"],
 }
 
 _ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)")

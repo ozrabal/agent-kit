@@ -5,3 +5,5 @@ For each comment decide one action:
 - ignore: thanks, approval, resolved talk, or anything that needs neither.
 Give a one-line reason. For reply, write a short, factual reply_draft (no promises you cannot check);
 for fix and ignore, reply_draft may be empty. Return a decision for every comment id you are given.
+
+$untrusted

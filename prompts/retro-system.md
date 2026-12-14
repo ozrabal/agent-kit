@@ -13,3 +13,5 @@ Return:
   runs -> add its pattern to implement.allow_bash. Never loosen the scope guard.
 Base every item on the aggregate: do not invent files, commands or errors. Propose nothing the known
 rules or gotchas already say, and nothing from a single run. Empty lists are a good answer.
+
+$untrusted

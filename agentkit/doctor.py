@@ -289,6 +289,21 @@ def check_review_evidence(ctx):
     return [info("review evidence", note)]
 
 
+def check_injection(ctx):
+    """Runs (and retros) in the last week where a model reported external text that tried to instruct it: each
+    stopped at needs_human; a human must read the ticket, comment or log it quoted."""
+    since, runs = time.time() - RECENT_DAYS * 86400, runs_dir(ctx.cfg)
+    hits = [(st, x) for st in report.states(runs) for x in st.get("injection") or [] if (x.get("ts") or 0) >= since]
+    retros = [x for x in read_jsonl(runs / RETRO_LOG) if x.get("mode") == "injection" and (x.get("ts") or 0) >= since]
+    if not hits and not retros:
+        return [result("injection", True)]
+    where = [f"#{st.get('number')} ({x.get('step')})" for st, x in hits] + ([f"retro {len(retros)}x"] if retros else [])
+    first = hits[0][0].get("number") if hits else None
+    return [warning("injection", f"last {RECENT_DAYS} days: possible prompt injection reported in {', '.join(where)}; "
+                                 "check the quoted text" + (f" (`agent-kit log {first}`)" if first else "")
+                                 + ", then start the ticket again or close it")]
+
+
 def check_retro(ctx):
     """Repeated gate errors, findings or denials in the runs since the last retro that asked the LLM
     (or found nothing to learn): a sign the same mistakes cost tokens again."""
@@ -349,7 +364,7 @@ def check_needs_you(ctx):
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
-          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence,
+          check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 

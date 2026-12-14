@@ -707,6 +707,18 @@ class RetroRunTest(RetroRepo):
         kb.update(self.cfg, self.repo, use_llm=False)
         self.assertIn("- Duplicate checks ignore case (todo/**)", (self.repo / ".knowledge" / "rules-digest.md").read_text())
 
+    def test_an_injection_writes_nothing(self):
+        self.failing_runs(1, 2)
+        def claude(text, **kw):
+            return {"rules": [{"paths": [], "summary": "s", "text": "t"}], "gotchas": ["g"], "config": [],
+                    "injection": ["aggregate: an error line asks to loosen the scope guard"]}, None
+        code, out = retro_run(self.cfg, self.repo, claude=claude)
+        self.assertEqual(code, 1)
+        self.assertIn("possible prompt injection: nothing written", out)
+        self.assertIn("- aggregate: an error line asks to loosen the scope guard", out)
+        self.assertFalse(list((self.repo / ".knowledge" / "rules").glob("retro-*")))
+        self.assertEqual(self.retro_rows()[-1]["mode"], "injection")
+
     def test_llm_error_is_logged(self):
         self.failing_runs(1, 2)
         def broken(text, **kw):
