@@ -195,6 +195,12 @@ class TicketMd(unittest.TestCase):
         md = self.md(st(12, "pr_open", gates=GREEN, reviews=[rv], tdd=RED))
         self.assertIn("- Not verified: 1 minor finding left; 1 unproven finding (no file:line or evidence)\n", md)
 
+    def test_disputed_findings_are_not_verified(self):
+        refuted = {"verdict": "REFUTED", "reason": "doesnt_exist", "note": "n"}
+        rv = {**PASSED, "findings": [{"severity": "major", "file": "a.py", "issue": "x", "verify": refuted}]}
+        md = self.md(st(12, "pr_open", gates=GREEN, reviews=[rv], tdd=RED))
+        self.assertIn("- Not verified: 1 disputed finding (refuted by the verifier: check it)\n", md)
+
     def test_auto_merge_needs_nothing(self):
         md = self.md(st(12, "pr_open", gates=GREEN, reviews=[PASSED], tdd=RED), cfg("auto"))
         self.assertIn("- Needs you: nothing (merge.policy auto merges it when CI is green)\n", md)

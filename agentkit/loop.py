@@ -66,6 +66,18 @@ REVIEW_SCHEMA = {
     },
     "required": ["criteria", "findings", "lessons", "injection"],
 }
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["CONFIRMED", "REFUTED", "UNDECIDED"]},
+        "reason": {"type": "string", "enum": ["confirmed", "doesnt_exist", "already_handled", "not_in_diff",
+                                              "wrong_claim", "cannot_tell"]},  # REFUTED needs one of REFUTING
+        "note": {"type": "string"},
+        "injection": untrusted.FIELD,
+    },
+    "required": ["verdict", "reason", "note", "injection"],
+}
+REFUTING = ("doesnt_exist", "already_handled", "not_in_diff", "wrong_claim")  # the reasons a REFUTED verdict needs
 TRIAGE_SCHEMA = {
     "type": "object",
     "properties": {"comments": {"type": "array", "items": {
@@ -88,6 +100,12 @@ def review_system(cfg):
     """The review's stable part (role, gates, instructions) as its system prompt: same for every
     ticket of a project, so repeated reviews can read it from the prompt cache."""
     return prompt("review-system", gate_names=", ".join(g["name"] for g in map(gates._norm, cfg["gates"])) or "(none)")
+
+
+def verify_system():
+    """The verifier's instructions as its system prompt: the same for every finding, so the calls after the first
+    read it from the prompt cache."""
+    return prompt("verify-system")
 
 
 class Injected(Exception):
@@ -983,17 +1001,70 @@ class Loop:
                            stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
                            env=agentenv.agent_env(c, self.environ))
         findings = prove(res["findings"], c["review"]["block_on"], changed, lambda p: _in_checkout(ws, p))
-        block = [f for f in findings if f["severity"] in c["review"]["block_on"]]
         unmet = [x for x in res["criteria"] if not x["met"]]
-        unproven = report.unproven(findings)
-        res = _stamped({**res, "findings": findings, "pass": not block and not unmet, "plan": plan})
+        res = _stamped({**res, "findings": findings, "plan": plan,
+                        "pass": not report.blocking(findings, c["review"]["block_on"]) and not unmet})
+        run.set(reviews=(run["reviews"] or []) + [res])  # saved before verifying: an Injected stop keeps the review
+        self._injected(run, "review", res)  # before any verify call
+        if c["review"]["verify"]:
+            res["findings"] = findings = self._verify(run, ws, findings, rng)
+        block = report.blocking(findings, c["review"]["block_on"])
+        res["pass"] = not block and not unmet
+        run.set(reviews=(run["reviews"] or [])[:-1] + [res])
+        unproven, disputed = report.unproven(findings), len(report.disputed(findings))
         log(f"review: {'PASS' if res['pass'] else 'FAIL'} ({len(block)} blocking, {len(unmet)} unmet criteria, "
-            f"{len(findings) - len(block)} minor" + (f" ({unproven} unproven: {report.UNPROVEN})" if unproven else "")
-            + ")")
-        hist = (run["reviews"] or []) + [res]
-        run.set(reviews=hist)
-        self._injected(run, "review", res)
+            f"{len(findings) - len(block) - disputed} minor" + (f" ({unproven} unproven: {report.UNPROVEN})" if unproven else "")
+            + (f", {disputed} disputed" if disputed else "") + ")")
         return res, block, unmet
+
+    def _verify(self, run, ws, findings, rng):
+        """findings with `verify` {verdict, reason, note} on each blocking one of the review model (not by script):
+        a fresh lean call (models.verify) per finding, up to review.verify_max, sees only the claim and its file's
+        diff. One not checked (past the max, a failed call, a spend cap) gets verdict UNVERIFIED and still blocks."""
+        c = self.cfg
+        most, checked, n = c["review"]["verify_max"], list(findings), 0
+        capped = None  # the spend cap message once a cap stopped verifying
+        for i, f in enumerate(findings):
+            if f["severity"] not in c["review"]["block_on"] or f.get("by") == "script":
+                continue
+            n += 1
+            v = {"verdict": report.UNVERIFIED, "reason": capped or f"review.verify_max ({most})"}
+            if n <= most and not capped:
+                try:
+                    v = self._verify_one(run, ws, f, rng, n)
+                except spend.CapReached as e:  # a cap leaves nothing: the rest are not checked either
+                    capped = v["reason"] = str(e)
+                except RuntimeError as e:
+                    v["reason"] = one_line(str(e))[:300]
+            checked[i] = {**f, "verify": v}
+            log(f"verify: `{report.finding_at(f)}` {v['verdict']}"
+                + (f" ({v['reason']}): {v['note']}" if v.get("note") is not None else f": {v['reason']}"))
+        if n:
+            got = report.verdict_counts(checked)
+            log(f"verify: {got[report.CONFIRMED]} confirmed, {got[report.REFUTED]} refuted, {got[report.UNDECIDED]} undecided"
+                + (f", {got[report.UNVERIFIED]} unverified" if got[report.UNVERIFIED] else ""))
+        return checked
+
+    def _verify_one(self, run, ws, f, rng, n):
+        """One verify call: the claim (where, evidence, issue; never the reviewer's fix) and the diff of its file."""
+        c = self.cfg
+        diff = out(["git", "--literal-pathspecs", "diff", "-U3", rng, "--", f["file"]], cwd=ws)
+        claim = f"where: {report.finding_at(f)}\nevidence: {f.get('evidence', '')}\nissue: {f.get('issue', '')}"
+        text = prompt("verify", claim=untrusted.wrap("findings", claim), base=self.upstream,
+                      diff=untrusted.wrap("diff", clip(diff, c["review"]["diff_chars"]) if diff.strip()
+                                          else "(no changes to this file in the diff)"))
+        step = f"verify:{len(run['reviews'] or [])}-{n}"  # review round, finding
+        res, _ = self._llm(run, text, cwd=ws, step=step, budget_key="verify", model=c["models"]["verify"],
+                           schema=VERIFY_SCHEMA, lean=True, system=verify_system(), tools=c["review"]["tools"],
+                           timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ),
+                           stream_log=run.dir / f"{step.replace(':', '-')}.log")
+        res = res if isinstance(res, dict) else {}
+        self._injected(run, step, res)
+        if res.get("verdict") not in VERIFY_SCHEMA["properties"]["verdict"]["enum"]:
+            return {"verdict": report.UNVERIFIED, "reason": "no verdict in the answer"}
+        if res["verdict"] == report.REFUTED and res.get("reason") not in REFUTING:
+            return {"verdict": report.UNVERIFIED, "reason": f"REFUTED without a refuting reason ({res.get('reason')})"}
+        return {"verdict": res["verdict"], "reason": res.get("reason") or "", "note": one_line(res.get("note") or "")}
 
     # --- one ticket --------------------------------------------------------
     def do_ticket(self, issue, dry=False):
@@ -1291,7 +1362,8 @@ class Loop:
             if rv["pass"]:
                 return None
             if review_round >= c["loop"]["max_review_rounds"]:
-                return {"reason": "review still failing after fix rounds", "details": _findings_md(block, unmet)}
+                return {"reason": "review still failing after fix rounds",
+                        "details": "\n\n".join(x for x in (_findings_md(block, unmet), report.disputed_md(report.disputed_all(run["reviews"]))) if x)}
             review_round += 1
             run.set(status=f"{FIXING_REVIEW}{review_round}")
             self._fix(run, ws, prompt("fix", key=key, reason="Code review found problems:",
@@ -1369,10 +1441,12 @@ class Loop:
                       f"{'Passed' if last.get('pass') else 'Not passed'} after {len(reviews)} round(s)"
                       + (f", reviewed by {plan['model']} ({plan['reason']})." if plan else ".")]
             parts += [f"- [x] {x['criterion']}" if x["met"] else f"- [ ] {x['criterion']}" for x in last["criteria"]]
-            block = [f for f in last["findings"] if f["severity"] in c["review"]["block_on"]]
+            block = report.blocking(last["findings"], c["review"]["block_on"])
             if block and not last.get("pass"):
                 parts += ["", "Blocking findings left:"] + [
                     f"- [{f['severity']}] `{report.finding_at(f)}`: {f['issue']}" for f in block]
+            if report.disputed_all(reviews):
+                parts += ["", report.disputed_md(report.disputed_all(reviews))]
             if minor:
                 parts += ["", "Minor findings left for you:"] + [
                     f"- `{report.finding_at(f)}`: {f['issue']}" + (f" (unproven {f['unproven']}: {report.UNPROVEN})" if f.get("unproven") else "")

@@ -179,6 +179,9 @@ def _verified(state, cfg):
             gaps.append(f"{plural(len(left) - unproven, 'minor finding')} left")
         if unproven:
             gaps.append(f"{plural(unproven, 'unproven finding')} ({report.UNPROVEN})")
+        disputed = len(report.disputed_all(state.get("reviews")))
+        if disputed:
+            gaps.append(f"{plural(disputed, 'disputed finding')} (refuted by the verifier: check {'it' if disputed == 1 else 'them'})")
     return done, gaps
 
 

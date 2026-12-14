@@ -205,8 +205,11 @@ def main(argv=None):
                 p = rv["plan"]
                 model = f" {p['model']}" if p["run"] else ""
                 unproven = [f"{f['unproven']} `{finding_at(f)}`" for f in rv.get("findings") or [] if f.get("unproven")]
+                verdicts = [f"{f['verify']['verdict']} `{finding_at(f)}` ({f['verify'].get('reason') or '-'})"
+                            for f in rv.get("findings") or [] if f.get("verify")]
                 print(f"{i}. {p['tier'].upper()}{model}: {p['reason']}"
-                      + (f"; unproven (downgraded to minor): {', '.join(unproven)}" if unproven else ""))
+                      + (f"; unproven (downgraded to minor): {', '.join(unproven)}" if unproven else "")
+                      + (f"; verify: {', '.join(verdicts)}" if verdicts else ""))
         if notes:
             print("\n".join(notes))
         if hook_rows:

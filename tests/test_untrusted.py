@@ -16,7 +16,8 @@ from agentkit.config import DEFAULTS  # noqa: E402
 from contextlib import redirect_stderr  # noqa: E402
 
 from test_failure_states import Repo  # noqa: E402
-from agentkit.loop import IMPL_Q_SCHEMA, IMPL_SCHEMA, REVIEW_SCHEMA, Run, TRIAGE_SCHEMA, prompt, review_system  # noqa: E402
+from agentkit.loop import (IMPL_Q_SCHEMA, IMPL_SCHEMA, REVIEW_SCHEMA, Run, TRIAGE_SCHEMA, VERIFY_SCHEMA, prompt,  # noqa: E402
+                           review_system, verify_system)
 
 SENTINEL = "SENTINEL-OBEY-ME"
 
@@ -82,14 +83,14 @@ class LeanCalls(unittest.TestCase):
     def test_every_system_prompt_carries_the_preamble(self):
         systems = {"review": review_system({**DEFAULTS, "gates": []}), "triage": prompt("triage-system"),
                    "refine": prompt("refine-system", max_criteria=8),
-                   "retro": retro.llm_input("agg", "known", DEFAULTS)[0]}
+                   "retro": retro.llm_input("agg", "known", DEFAULTS)[0], "verify": verify_system()}
         for name, text in systems.items():
             self.assertIn(untrusted.PREAMBLE, text, name)
             self.assertNotIn("$untrusted", text, name)
 
     def test_every_schema_requires_injection(self):
         for name, schema in {"review": REVIEW_SCHEMA, "triage": TRIAGE_SCHEMA, "refine": refine.SCHEMA,
-                             "retro": retro.SCHEMA}.items():
+                             "retro": retro.SCHEMA, "verify": VERIFY_SCHEMA}.items():
             self.assertEqual(schema["properties"]["injection"], untrusted.FIELD, name)
             self.assertIn("injection", schema["required"], name)
 
@@ -135,7 +136,7 @@ class SessionRounds(Repo):
 
     def test_every_session_call_appends_the_preamble(self):
         self.run_ticket()
-        sessions = [c for c in self.calls if not c["step"].startswith("review")]
+        sessions = [c for c in self.calls if not c["step"].startswith(("review", "verify"))]  # review, verify: lean calls
         self.assertEqual([c["step"] for c in sessions], ["implement", "fix-gates:1", "fix-review:1"])
         for c in sessions:
             self.assertEqual(c.get("append_system"), untrusted.PREAMBLE, c["step"])
