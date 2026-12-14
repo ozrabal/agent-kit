@@ -73,10 +73,39 @@ def overlap_text(hits):
     return "; ".join(f"PR #{h['number']} touches {', '.join(h['files'])}" for h in hits)
 
 
-def check_command(body):
-    """The command of the ticket's `Check: `<command>`` line, or None."""
-    m = _CHECK.search(body or "")
-    return (m.group(1).strip() or None) if m else None
+def unfenced(body):
+    """body without its code fences (``` or ~~~ blocks, the fence lines included): examples are no checks."""
+    keep, fence = [], False
+    for line in (body or "").splitlines(keepends=True):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence:
+            keep.append(line)
+    return "".join(keep)
+
+
+def check_commands(body):
+    """The commands of the ticket's `Check: `<command>`` lines outside code fences, in body order, each once."""
+    cmds = (m.strip() for m in _CHECK.findall(unfenced(body)))
+    return list(dict.fromkeys(c for c in cmds if c))
+
+
+def checks_verdict(codes):
+    """Why the exit codes of a ticket's checks ({cmd: code}) make it stale, or None: any check broken, or every
+    check already passing (one still failing: the work is still to do)."""
+    for cmd, code in codes.items():
+        if code in BROKEN:
+            return f"`{cmd}`: {check_verdict(code)}"
+    if codes and all(c == 0 for c in codes.values()):
+        cmd = next(iter(codes))
+        return f"`{cmd}`: {check_verdict(0)}" if len(codes) == 1 else \
+            f"all {len(codes)} checks already pass: the work is done or the ticket is stale"
+    return None
+
+
+def broken_text(code):
+    """`broken (exit 127: command not found)` for a BROKEN exit code."""
+    return f"broken (exit {code}: {'not executable' if code == 126 else 'command not found'})"
 
 
 def check_verdict(code):
@@ -84,7 +113,7 @@ def check_verdict(code):
     if code == 0:
         return "the check already passes: the work is done or the ticket is stale"
     if code in BROKEN:
-        return f"the check is broken (exit {code}: {'not executable' if code == 126 else 'command not found'})"
+        return f"the check is {broken_text(code)}"
     return None
 
 

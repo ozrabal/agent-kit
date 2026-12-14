@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 
+from . import stale
 from .followup import MARKER
 from .untrusted import FIELD
 
@@ -20,11 +21,13 @@ SCHEMA = {  # the LLM proposal when the check fails (loop.refine "auto" or `agen
                            "blocked_by": {"type": "array", "items": {"type": "integer"}}},
             "required": ["title", "body", "criteria", "blocked_by"]}},
         "questions": {"type": "array", "items": {"type": "string"}},
+        "checks": {"type": "array", "items": {"type": "string"}},  # `Check:` commands for the ticket (#56)
         "injection": FIELD,
     },
-    "required": ["criteria", "split", "questions", "injection"],
+    "required": ["criteria", "split", "questions", "checks", "injection"],
 }
 
+_CHECK_START = re.compile(r"^[\s>*-]*(?:\*\*|__)?check:", re.I)  # a line meant as a `Check:` (stale.check_commands)
 _ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)")
 
 
@@ -65,8 +68,23 @@ def criteria(body, heading="acceptance criteria"):
     return [m.group(1) for _, line, fenced in _lines(part) if not fenced for m in [_ITEM.match(line)] if m]
 
 
-def check(body, rc):
-    """The script check (no LLM): {"ok", "reasons": [why it fails], "criteria": count}. rc = cfg["refine"]."""
+def check_lines(body, refuses=None):
+    """Why the ticket's `Check:` lines are not usable: a line starting with `Check:` without a single backticked
+    command, or a command refuses(cmd) (allowlist.refuses) gives a reason for. Code fences skipped."""
+    reasons = []
+    for _, line, fenced in _lines(body):
+        if not fenced and _CHECK_START.match(line) and not stale.check_commands(line):
+            reasons.append(f"`Check:` line has no single backticked command: {line.strip()}")
+    for cmd in stale.check_commands(body) if refuses else ():
+        why = refuses(cmd)
+        if why:
+            reasons.append(f"`Check:` `{cmd}` is not allowed: {why}")
+    return reasons
+
+
+def check(body, rc, refuses=None):
+    """The script check (no LLM): {"ok", "reasons": [why it fails], "criteria": count}. rc = cfg["refine"];
+    refuses(cmd): why a `Check:` command must not run (allowlist.refuses), None skips that part."""
     heading, body = rc["criteria_heading"], body or ""
     items = criteria(body, heading)
     reasons = []
@@ -78,6 +96,7 @@ def check(body, rc):
         reasons.append(f"body is {len(body)} chars > refine.max_chars ({rc['max_chars']})")
     if items and len(items) > rc["max_criteria"]:
         reasons.append(f"{len(items)} criteria > refine.max_criteria ({rc['max_criteria']}): too big")
+    reasons += check_lines(body, refuses)
     return {"ok": not reasons, "reasons": reasons, "criteria": len(items or [])}
 
 
@@ -101,6 +120,8 @@ def render_comment(proposal, chk, bhash, number):
         for i, s in enumerate(p["split"], 1):
             dep = f" (blocked by {', '.join(map(str, s['blocked_by']))})" if s.get("blocked_by") else ""
             parts += [f"{i}. {s['title']}{dep}", *[f"   - [ ] {c}" for c in s.get("criteria") or []]]
+    if p.get("checks"):
+        parts += ["", "### Checks", "", *[f"Check: `{c}`" for c in p["checks"]]]
     if p.get("questions"):
         parts += ["", "### Questions", "", *[f"- {q}" for q in p["questions"]]]
     block = json.dumps({**p, "body_hash": bhash}, indent=2, ensure_ascii=False)
@@ -131,12 +152,16 @@ def latest(comments):
     return None
 
 
-def with_criteria(body, items, criteria_heading, blocked_by_heading):
-    """body with an acceptance criteria section holding items: replaces an existing one, else goes before
-    the Blocked by section, else at the end."""
+def with_criteria(body, items, criteria_heading, blocked_by_heading, checks=()):
+    """body with an acceptance criteria section holding items, then a `Check:` line per command: the ones of the
+    section it replaces first, then those of checks the body does not have. Replaces an existing section, else goes
+    before the Blocked by section, else at the end."""
     body = (body or "").rstrip() + "\n"
-    block = f"## {_title(criteria_heading)}\n\n" + "".join(f"- [ ] {c}\n" for c in items)
     sec = _section(body, criteria_heading)
+    kept = stale.check_commands(body[sec[1]:sec[2]]) if sec else []
+    cmds = kept + [c for c in checks if c not in stale.check_commands(body) and c not in kept]
+    block = f"## {_title(criteria_heading)}\n\n" + "".join(f"- [ ] {c}\n" for c in items) + (
+        "\n" + "".join(f"Check: `{c}`\n" for c in dict.fromkeys(cmds)) if cmds else "")
     if sec:
         return body[: sec[0]] + block + ("\n" + body[sec[2]:] if sec[2] < len(body) else "")
     sec = _section(body, blocked_by_heading)

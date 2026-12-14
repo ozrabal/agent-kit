@@ -54,7 +54,9 @@ DEFAULTS = {
         "refine": "check",
         # script triage before implement (no LLM): named paths deleted, an open PR touching the same files (the
         # ticket waits), a `Check:` line that already passes or is broken; a stale ticket gets the refine label
-        "triage": True, "triage_timeout": 600,  # seconds a `Check:` may run; then it counts as still to do
+        "triage": True,
+        "check_timeout": 600,  # seconds a `Check:` may run (triage: then it counts as still to do)
+        "checks": True,  # run each ticket `Check:` after gates: it must fail on the base and pass on the branch
         # tickets a run may take: "E18-01..E18-04", "E18-*", "E18-01,#42" (null = all ready); `--keys` overrides it
         "scope": None,
         # tickets at the same time (each its own worktree and process), never more than merge.max_open_prs open PRs
