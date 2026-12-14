@@ -69,8 +69,10 @@ class Prove(unittest.TestCase):
         self.assertIn("exit 1 on the branch", r["reason"])
 
     def test_not_found_at_base_counts_as_failing_there(self):
-        self.write({"tool.sh": "exit 0\n"})
-        [r] = self.prove(["sh tool.sh"])  # sh exits 127 on base: the script does not exist yet
+        (self.repo / "tool.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.repo / "tool.sh").chmod(0o755)
+        self.write({})
+        [r] = self.prove(["./tool.sh"])  # not found on base (127): the script does not exist yet
         self.assertEqual((r["status"], r["base"]["code"]), ("proven", 127))
 
     def test_broken_or_timed_out_on_the_branch_says_so(self):
