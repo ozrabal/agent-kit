@@ -14,7 +14,7 @@ Implement the ticket at the end of this message.
 - `lessons`: only non-obvious, reusable pitfalls or project rules you learned (often none). Not a changelog.
 - `concerns`: anything a reviewer or the human should know (often none).
 
-## Ticket $key (issue #$number): $title
-$body
+## Ticket $key (issue #$number)
+$ticket
 
 $context

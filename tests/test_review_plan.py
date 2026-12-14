@@ -132,7 +132,7 @@ class CacheFriendlyPrompts(unittest.TestCase):
         self.assertNotIn("$", sys_text)
 
     def test_review_prompt_is_variable_part_only_in_order(self):
-        text = prompt("review", key="#7", title="T", body="BODY", conventions="CONV", base="origin/main",
+        text = prompt("review", key="#7", ticket="BODY", conventions="CONV", base="origin/main",
                       stat="STAT", diff="DIFF")
         self.assertNotIn("## What to do", text)
         idx = [text.index(x) for x in ("CONV", "BODY", "STAT", "DIFF")]
@@ -140,7 +140,7 @@ class CacheFriendlyPrompts(unittest.TestCase):
         self.assertNotIn("$", text)
 
     def test_implement_prompt_puts_instructions_before_ticket_and_context(self):
-        text = prompt("implement", key="#7", number=7, title="T", body="BODY", context="CTX",
+        text = prompt("implement", key="#7", number=7, ticket="BODY", context="CTX",
                       gate_names="test", pr_sections="Summary", questions="")
         idx = [text.index(x) for x in ("## How to work", "## Return", "BODY", "CTX")]
         self.assertEqual(idx, sorted(idx))

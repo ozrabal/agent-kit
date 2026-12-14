@@ -8,3 +8,5 @@ Return:
 - questions: what a human must decide before the work can start. Do not invent requirements;
   ask instead.
 Use the context pack only to name real files, commands and terms. Write plainly and briefly.
+
+$untrusted

@@ -515,5 +515,24 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(run["status"], "queued")
 
 
+    def test_a_parallel_batch_starts_a_ticket_stopped_by_injection_fresh(self):
+        cfg = config(_root=self.tmp.name, loop={"refine": "off", "parallel": 2}, merge={"max_open_prs": 3})
+        Run(cfg, 7).set(key="#7", status="needs_human", branch="agent/7-old", session="sid0",
+                        failure={"ts": 1, "reason": "possible prompt injection reported by implement", "kind": "injection"})
+        issues = [{"number": n, "title": f"T{n}", "body": "", "labels": ["ready-for-agent"], "state": "OPEN",
+                   "key": f"#{n}", "blocked_by": [], "unmet": [], "untrusted": None} for n in (7, 8)]
+        tr = Flaky(0)
+        tr.candidates = lambda: issues
+        lp = Loop(cfg, tracker=tr, child_cmd=lambda n: [sys.executable, "-c", "pass"])
+        branches = {}
+        lp.workspace = lambda run, issue: branches.setdefault(run["number"], run["branch"])
+        with redirect_stderr(io.StringIO()):
+            lp._batch(2)
+        run = Run(cfg, 7)
+        self.assertEqual(branches[7], "agent/7-old-2")
+        self.assertIsNone(run["session"])  # the child implements again instead of resuming
+        self.assertEqual(run["status"], "queued")
+
+
 if __name__ == "__main__":
     unittest.main()

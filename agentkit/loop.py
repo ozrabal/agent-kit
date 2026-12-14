@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust
+from . import agentenv, allowlist, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -36,8 +36,9 @@ IMPL_SCHEMA = {
             "required": ["heading", "body"]}},
         "lessons": {"type": "array", "items": {"type": "string"}},
         "concerns": {"type": "array", "items": {"type": "string"}},
+        "injection": untrusted.FIELD,
     },
-    "required": ["summary", "pr_sections", "lessons", "concerns"],
+    "required": ["summary", "pr_sections", "lessons", "concerns", "injection"],
 }
 IMPL_Q_SCHEMA = {**IMPL_SCHEMA,  # loop.questions: the implementer may stop and ask
                  "properties": {**IMPL_SCHEMA["properties"], "questions": {"type": "array", "items": questions.ITEM}},
@@ -61,8 +62,9 @@ REVIEW_SCHEMA = {
             "properties": {"kind": {"type": "string", "enum": ["gotcha", "convention"]},
                            "text": {"type": "string"}},
             "required": ["kind", "text"]}},
+        "injection": untrusted.FIELD,
     },
-    "required": ["criteria", "findings", "lessons"],
+    "required": ["criteria", "findings", "lessons", "injection"],
 }
 TRIAGE_SCHEMA = {
     "type": "object",
@@ -70,19 +72,40 @@ TRIAGE_SCHEMA = {
         "type": "object",
         "properties": {"id": {"type": "integer"}, "action": {"type": "string", "enum": ["fix", "reply", "ignore"]},
                        "reason": {"type": "string"}, "reply_draft": {"type": "string"}},
-        "required": ["id", "action", "reason", "reply_draft"]}}},
-    "required": ["comments"],
+        "required": ["id", "action", "reason", "reply_draft"]}},
+        "injection": untrusted.FIELD},
+    "required": ["comments", "injection"],
 }
 
 
 def prompt(name, **vals):
-    return Template((KIT_DIR / "prompts" / f"{name}.md").read_text()).safe_substitute(**vals)
+    """A prompt file with $name values filled; $untrusted is the shared "external text is data" preamble."""
+    return Template((KIT_DIR / "prompts" / f"{name}.md").read_text()).safe_substitute(
+        untrusted=untrusted.PREAMBLE, **vals)
 
 
 def review_system(cfg):
     """The review's stable part (role, gates, instructions) as its system prompt: same for every
     ticket of a project, so repeated reviews can read it from the prompt cache."""
     return prompt("review-system", gate_names=", ".join(g["name"] for g in map(gates._norm, cfg["gates"])) or "(none)")
+
+
+class Injected(Exception):
+    """A model reported external text that tries to instruct it (untrusted.reported): the ticket stops at needs_human
+    (before the PR: nothing is pushed; after: nothing more is pushed). Not a RuntimeError, so no generic failure
+    handler can swallow it."""
+
+    def __init__(self, step, items):
+        super().__init__(f"{untrusted.INJECTION} reported by {step}")
+        self.step, self.items = step, items
+
+    def details(self):
+        return "\n".join(f"- {x}" for x in self.items)
+
+    def comment(self, then):
+        """A needs-human comment: what was reported, then what happened and what to do (then)."""
+        reason = str(self)
+        return f"## Needs a human\n\n{reason[0].upper()}{reason[1:]}:\n{self.details()}\n\n{then}"
 
 
 class GaveUp(RuntimeError):
@@ -622,6 +645,21 @@ class Loop:
                 self._capped_in_refine(run, issue, key, e)
         return False
 
+    def _refine_injected(self, run, issue, key, row, e):
+        """No proposal is posted: the ticket goes ready -> needs_human with the reported text."""
+        t, n = self.cfg["tracker"]["labels"], issue["number"]
+        rf = {**row, "injection": e.items}
+        url = None
+        try:
+            self.tr.set_status(n, "ready", "needs_human")
+            url = self.tr.issue_comment(n, e.comment(f"No proposal was posted. Check the ticket text, then set "
+                                                     f"`{t['ready']}` again.\n\n{summary.ticket_md({**run.s, 'refine': rf}, self.cfg)}"
+                                                     f"\n{followup.MARKER}"))
+        except RuntimeError as err:
+            log(f"refine: {key}: could not report the stop on issue #{n} ({str(err)[:200]})")
+        run.set(refine={**rf, "url": url})
+        log(f"refine: {key}: {e}; no proposal posted, labelled {t['needs_human']}")
+
     def _capped_in_refine(self, run, issue, key, e):
         """No proposal left in the caps. ticket_max: the ticket goes ready -> needs_human with a comment (only you
         move it on); run_max: it is left as it is, and the run stops at the top of its next pass."""
@@ -652,11 +690,16 @@ class Loop:
             log(f"refine: {key}: proposal for this body found in an issue comment; not asking again")
         else:
             rf = c["refine"]
-            text = prompt("refine", key=key, title=issue["title"], body=issue.get("body") or "",
-                          reasons="; ".join(chk["reasons"]), context=self._context(issue, key))
+            text = prompt("refine", key=key, ticket=untrusted.ticket(issue["title"], issue.get("body")),
+                          reasons="; ".join(chk["reasons"]), context=untrusted.wrap("context", self._context(issue, key)))
             prop, _ = self._llm(run, text, cwd=str(self.root), step="refine", budget_key="refine", model=c["models"]["refine"],
                                 schema=refine.SCHEMA, lean=True, system=prompt("refine-system", max_criteria=rf["max_criteria"]),
                                 tools="", timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
+            try:
+                self._injected(run, "refine", prop)
+            except Injected as e:
+                self._refine_injected(run, issue, key, row, e)
+                return
             row.update(source="llm", url=self.tr.issue_comment(n, refine.render_comment(prop, chk, bh, n)))
             log(f"refine: {key}: proposal posted ({len(prop['criteria'])} criteria, {len(prop['split'])} split, "
                 f"{len(prop['questions'])} questions)")
@@ -896,10 +939,20 @@ class Loop:
                 model=model or c["models"]["implement"], effort=c["effort"]["implement"],
                 schema=schema, tools=c["implement"]["tools"], permission_mode=c["implement"]["permission_mode"],
                 allow=allowlist.rules(c), resume=resume, persist=True, timeout=c["loop"]["timeout_seconds"],
+                append_system=untrusted.PREAMBLE,  # on every call: a resumed session gets it again
                 stream_log=run.dir / f"{step.replace(':', '-')}.log", env=agentenv.session_env(c, self.environ))
         sessions = (run["sessions"] or []) + [{"step": step.replace(":", "-"), "id": sid or resume}]
         run.set(session=sid or resume, sessions=sessions, impl=res)  # sessions: to match hook log rows
+        self._injected(run, step, res)
         return res
+
+    def _injected(self, run, step, res):
+        """Raise Injected when the call reported injection; state `injection` keeps every report."""
+        items = untrusted.reported(res)
+        if items:
+            run.set(injection=(run["injection"] or []) + [_stamped({"step": step, "items": items})])
+            log(f"{run['key'] or '#' + str(run['number'])}: {step}: {untrusted.INJECTION}: " + "; ".join(items)[:300])
+            raise Injected(step, items)
 
     def _review(self, run, ws, issue):
         c = self.cfg
@@ -920,9 +973,9 @@ class Loop:
             return res, [], []
         stat = out(["git", "diff", "--stat", rng, "--", ".", *ex], cwd=ws)
         diff = out(["git", "diff", "-U3", rng, "--", ".", *ex], cwd=ws)
-        text = prompt("review", key=issue["key"], title=issue["title"], body=issue["body"] or "",
-                      conventions=kb.review_rules(c, ws, changed), base=self.upstream, stat=stat,
-                      diff=clip(diff, c["review"]["diff_chars"]) + (
+        text = prompt("review", key=issue["key"], ticket=untrusted.ticket(issue["title"], issue["body"]),
+                      conventions=kb.review_rules(c, ws, changed), base=self.upstream, stat=untrusted.wrap("diff", stat),
+                      diff=untrusted.wrap("diff", clip(diff, c["review"]["diff_chars"])) + (
                           "\n(diff truncated: Read the remaining files listed in the stat)" if len(diff) > c["review"]["diff_chars"] else ""))
         res, _ = self._llm(run, text, cwd=ws, step="review", budget_key="review", model=plan["model"],
                            effort=c["effort"]["review"], schema=REVIEW_SCHEMA, lean=True, system=review_system(c),
@@ -939,6 +992,7 @@ class Loop:
             + ")")
         hist = (run["reviews"] or []) + [res]
         run.set(reviews=hist)
+        self._injected(run, "review", res)
         return res, block, unmet
 
     # --- one ticket --------------------------------------------------------
@@ -948,8 +1002,8 @@ class Loop:
         ctx = self._context(issue, key)
         gate_names = ", ".join(g["name"] for g in map(gates._norm, c["gates"])) or "(none)"
         ask = prompt("implement-questions").rstrip("\n") if c["loop"]["questions"]["enabled"] else ""
-        impl_prompt = prompt("implement", key=key, number=n, title=issue["title"], body=issue["body"] or "",
-                             context=ctx, gate_names=gate_names, pr_sections=", ".join(c["pr"]["sections"]),
+        impl_prompt = prompt("implement", key=key, number=n, ticket=untrusted.ticket(issue["title"], issue["body"]),
+                             context=untrusted.wrap("context", ctx), gate_names=gate_names, pr_sections=", ".join(c["pr"]["sections"]),
                              questions=ask)
         if dry:
             print(impl_prompt)
@@ -1003,8 +1057,7 @@ class Loop:
         c, n, key = self.cfg, issue["number"], issue["key"]
         log(f"=== {key} (#{n}): {issue['title']}")
         fresh = run["status"] in (*FRESH, "queued")  # the Check runs once per fresh start (queued: a batch child)
-        if run["status"] == "abandoned":
-            self._restart(run)
+        fresh = self._start_fresh(run) or fresh
         run.set(**_ident(issue, key), status=IMPLEMENTING)
         write_atomic(run.dir / "context.md", ctx)
         labels = c["tracker"]["labels"]
@@ -1031,6 +1084,9 @@ class Loop:
                 raise RuntimeError("implementer produced no changes")
             failure = self._quality_rounds(run, ws, issue)
             impl = run["impl"]
+        except Injected as e:
+            self._stop_injected(run, e)
+            return False
         except (RuntimeError, llm.LLMError) as e:
             failure = _stamped({"reason": str(e)[:3000]})
             ws = Path(run["ws"]) if run["ws"] else None
@@ -1042,16 +1098,47 @@ class Loop:
             return False
         return self._ship(run, ws, issue, impl, failure)
 
-    def _restart(self, run):
-        """An abandoned ticket labelled ready again starts fresh: the old attempt moves to `previous`, a new branch
+    def _start_fresh(self, run):
+        """An abandoned run, or one stopped by a reported injection, starts fresh (Loop._restart); True when it did.
+        After an injection the old worktree and branch go too: nothing builds on code written under it."""
+        if _stopped_by_injection(run):
+            self._cleanup(run)
+            self._restart(run, f"stopped: {run['failure']['reason']}", was=untrusted.KIND)
+            return True
+        if run["status"] == "abandoned":
+            self._restart(run)
+            return True
+        return False
+
+    def _stop_injected(self, run, e):
+        """Before the PR: status needs_human, nothing pushed, the worktree kept; the issue goes in-progress ->
+        needs-human with the reported text. A tracker error is logged (the run still stops)."""
+        n, key, labels = run["number"], run["key"] or f"#{run['number']}", self.cfg["tracker"]["labels"]
+        reason = str(e)
+        run.set(status="needs_human", failure=_stamped({"reason": reason, "details": e.details(), "kind": untrusted.KIND}))
+        folder = os.path.relpath(run.dir, self.root)
+        url = None
+        try:
+            self.tr.set_status(n, "wip", "needs_human")
+            url = self.tr.issue_comment(n, e.comment(f"Nothing was pushed; the local worktree is kept. Run folder: `{folder}` "
+                                           f"(`agent-kit log {n}`). Check the ticket text, then run `agent-kit run --ticket "
+                                           f"{n}` or set `{labels['ready']}` again: it starts fresh.\n\n"
+                                           f"{summary.ticket_md(run.s, self.cfg)}\n{followup.MARKER}"))
+        except RuntimeError as err:
+            log(f"{key}: could not report the stop on issue #{n} ({str(err)[:200]})")
+        run.set(needs_human={"ts": int(time.time()), "reason": reason, "url": url})
+        log(f"{key}: {reason}; nothing pushed, labelled {labels['needs_human']}")
+
+    def _restart(self, run, why=None, was="abandoned"):
+        """An abandoned ticket (or one stopped by a reported injection: was) labelled ready again starts fresh: the old attempt moves to `previous`, a new branch
         (<first branch>-<attempt>: the old one may still be on the remote), no session, and a fresh allowance
         (an `overrides` entry: ticket_max and gate-fix rounds count from now)."""
         old = {k: v for k, v in run.s.items() if k not in RESTART_KEEPS}
         previous = (run["previous"] or []) + [old]
         first = previous[0].get("branch")
         run.reset(RESTART_KEEPS, previous=previous, branch=f"{first}-{len(previous) + 1}" if first else None,
-                  overrides=(run["overrides"] or []) + [{"ts": int(time.time()), "was": "abandoned", "fix_rounds": 0}])
-        log(f"{run['key']}: abandoned PR {old.get('pr') or '-'}; starting fresh (attempt {len(previous) + 1})")
+                  overrides=(run["overrides"] or []) + [{"ts": int(time.time()), "was": was, "fix_rounds": 0}])
+        log(f"{run['key']}: {why or 'abandoned PR ' + (old.get('pr') or '-')}; starting fresh (attempt {len(previous) + 1})")
 
     def _report_failure(self, run):
         """A failed run (no PR): the issue goes in-progress -> needs-human with a comment saying why and where the
@@ -1117,11 +1204,11 @@ class Loop:
                 "Do not ask again: decide yourself, say so in `concerns` and leave `questions` empty.")
         schema = self._impl_schema(run)
         try:
-            return self._impl(run, ws, prompt("answer", number=n, key=issue["key"], qa=text, more=more),
+            return self._impl(run, ws, prompt("answer", number=n, key=issue["key"], qa=untrusted.wrap("answers", text), more=more),
                               f"answer:{rnd}", resume=run["session"], schema=schema, budget="implement")
         except llm.LLMError as e:
             log(f"{issue['key']}: resuming session {run['session']} failed ({str(e)[:200]}); starting a fresh one")
-            return self._impl(run, ws, f"{impl_prompt}\n\n# Answers to your earlier questions\n\n{text}\n\n{more}",
+            return self._impl(run, ws, f"{impl_prompt}\n\n# Answers to your earlier questions\n\n{untrusted.wrap('answers', text)}\n\n{more}",
                               f"answer-fresh:{rnd}", schema=schema)
 
     def _fix(self, run, ws, text, step, rnd, last, kind):
@@ -1164,7 +1251,7 @@ class Loop:
         while not rep["ok"] and fix_round < last:
             fix_round += 1
             run.set(fix_rounds=(run["fix_rounds"] or 0) + 1)
-            details = gates.render({"results": [r for r in rep["results"] if not r["ok"]]})
+            details = untrusted.wrap("gate-output", gates.render({"results": [r for r in rep["results"] if not r["ok"]]}))
             self._fix(run, ws, prompt("fix", key=key, reason="These gates fail:", details=details),
                       f"fix-gates:{fix_round}", fix_round, last, "gate-fix")
             rep = self._gates(ws)
@@ -1208,7 +1295,7 @@ class Loop:
             review_round += 1
             run.set(status=f"{FIXING_REVIEW}{review_round}")
             self._fix(run, ws, prompt("fix", key=key, reason="Code review found problems:",
-                                      details=_findings_md(block, unmet)),
+                                      details=untrusted.wrap("findings", _findings_md(block, unmet))),
                       f"fix-review:{review_round}", review_round, c["loop"]["max_review_rounds"], "review-fix")
 
     def _ship(self, run, ws, issue, impl, failure):
@@ -1392,6 +1479,14 @@ class Loop:
     def _address_unlocked(self, r):
         try:
             return "merged" if self.address(r) else True
+        except Injected as e:
+            self._poll(r, error=str(e))
+            if e.step.startswith("fix-"):
+                _discard_uncommitted(r["ws"])  # the fix written under it
+            again = ("" if e.step.startswith("fix-ci") else
+                     "\n\nResolve or delete the comment it quotes before `agent-kit address`: triage reads it again.")
+            self._needs_human_or_mark(r, str(e), e.details() + again)
+            return False
         except spend.CapReached as e:
             self._poll(r, error=str(e))
             self.run_capped = self.run_capped or e.stop["cap"] == "run_max"
@@ -1405,10 +1500,10 @@ class Loop:
                 self._needs_human_or_mark(r, f"follow-up failed: {err[:300]}")
             return False
 
-    def _needs_human_or_mark(self, r, reason):
+    def _needs_human_or_mark(self, r, reason, details=""):
         """_needs_human; when the tracker fails too, at least status needs_human (polls skip it, the guard is off)."""
         try:
-            self._needs_human(r, reason)
+            self._needs_human(r, reason, details)
         except RuntimeError:
             r.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": reason[:300]})
 
@@ -1451,19 +1546,22 @@ class Loop:
         before the fix, so a restart never fixes the same failure twice."""
         rnd = (run["ci_rounds"] or 0) + 1
         run.set(ci_rounds=rnd, handled_ci=(run["handled_ci"] or []) + [ci["sha"]])
-        logs = [f"### run {rid}\n```\n{compact(self.tr.failed_log(rid))}\n```" for rid in ci["failed_runs"]]
-        details = "\n\n".join(logs) or followup.check_lines(dec["failed"])
-        self._follow_fix(run, "ci", f"CI fails on {ci['sha'][:7]} ({', '.join(x['name'] for x in dec['failed'])}):",
+        logs = [untrusted.wrap("ci-log", compact(self.tr.failed_log(rid)), run=rid) for rid in ci["failed_runs"]]
+        details = "\n\n".join(logs) or untrusted.wrap("ci-log", followup.check_lines(dec["failed"]))
+        names = untrusted.wrap("ci-log", ", ".join(x["name"] for x in dec["failed"]))  # job names come from the PR
+        self._follow_fix(run, "ci", f"CI fails on {ci['sha'][:7]} in these checks:\n{names}\n\nTheir logs:",
                          details, rnd, self.cfg["loop"]["max_ci_rounds"], "fix CI", sha=ci["sha"])
 
     def _triage(self, run, new):
         """One lean, cheap call decides fix|reply|ignore per comment; reply drafts go to replies.md
         (and to the PR only when pr.post_replies). A comment the call leaves out counts as ignore."""
         c = self.cfg
-        text = prompt("triage", key=run["key"], title=run["title"], comments="\n\n".join(map(followup.render, new)))
+        text = prompt("triage", key=run["key"], ticket=untrusted.ticket(run["title"], ""),
+                      comments=untrusted.comments(new, followup.render))
         res, _ = self._llm(run, text, cwd=run["ws"], step="triage", budget_key="triage", model=c["models"]["triage"],
                            schema=TRIAGE_SCHEMA, lean=True, system=prompt("triage-system"), tools="",
                            timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
+        self._injected(run, "triage", res)  # before any reply or fix
         ts = int(time.time())
         got = {d["id"]: d for d in res["comments"]}
         rows = [{**got.get(x["id"], {"id": x["id"], "action": "ignore", "reason": "no decision from triage",
@@ -1489,7 +1587,7 @@ class Loop:
             rnd = (run["comment_rounds"] or 0) + 1
             run.set(comment_rounds=rnd)
             res = self._follow_fix(run, "comments", "Review comments on its PR ask for these changes:",
-                                   "\n\n".join(map(followup.render, fixes)), rnd, c["loop"]["max_comment_rounds"],
+                                   untrusted.comments(fixes, followup.render), rnd, c["loop"]["max_comment_rounds"],
                                    "address review", ids=[x["id"] for x in fixes])
             if res == "pushed":
                 run.set(handled_comments=run["handled_comments"] + [x["id"] for x in fixes])
@@ -1511,7 +1609,7 @@ class Loop:
             log(f"{key}: resuming session {run['session']} failed ({str(e)[:200]}); starting a fresh one")
             row["fresh_session"] = True
             issue = self.tr.get(run["number"])
-            intro = (f"Ticket {key}: {issue['title']}\n\n{issue.get('body') or ''}\n\nThe branch already holds the "
+            intro = (f"Ticket {key}:\n{untrusted.ticket(issue['title'], issue.get('body'))}\n\nThe branch already holds the "
                      f"work for it (see `git diff {self.upstream}...HEAD`); its PR is open.")
             run.set(session=None)
             self._fix(run, ws, prompt("fix", key=key, reason=f"{intro}\n\n{reason}", details=details),
@@ -1773,8 +1871,7 @@ class Loop:
         started, failed = [], False
         for num in sel["picked"]:
             run = Run(c, num)
-            if run["status"] == "abandoned":  # the child sees status queued: start it fresh here
-                self._restart(run)
+            self._start_fresh(run)  # the child sees status queued: start it fresh here
             try:
                 self.workspace(run, issues[num])
             except RuntimeError as e:  # this ticket only; the others still run
@@ -1832,6 +1929,18 @@ def _ident(issue, key=None):
 def _stamped(entry):
     """entry with the time it was recorded: `report --since` and `retro --since` count only newer state entries."""
     return {**entry, "ts": int(time.time())}
+
+
+def _discard_uncommitted(ws):
+    """Drop uncommitted changes and untracked files (not ignored ones) in a worktree."""
+    if ws and Path(ws).exists():
+        sh(["git", "reset", "-q", "--hard", "HEAD"], cwd=ws, check=False)
+        sh(["git", "clean", "-q", "-fd"], cwd=ws, check=False)
+
+
+def _stopped_by_injection(run):
+    """The run stopped before its PR because a model reported injection (Loop._stop_injected)."""
+    return run["status"] == "needs_human" and not run["pr"] and (run["failure"] or {}).get("kind") == untrusted.KIND
 
 
 def _keep_gate_failure(run, rep, rnd):

@@ -1,8 +1,8 @@
-Ticket $key: $title
+Ticket $key
 
 Why it is not ready: $reasons
 
-$body
+$ticket
 
 ---
 

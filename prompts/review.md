@@ -1,15 +1,11 @@
 ## Project conventions
 $conventions
 
-## Ticket $key: $title (the spec)
-$body
+## Ticket $key (the spec)
+$ticket
 
 ## Diff stat (vs $base)
-```
 $stat
-```
 
 ## Diff
-```diff
 $diff
-```

@@ -14,6 +14,7 @@ from .config import DEFAULTS, RETRO_COST_LOG, RETRO_LOG, runs_dir, unknown_keys
 from .kb import similar
 from .llm import cost_by_step
 from .loop import prompt
+from .untrusted import FIELD, INJECTION, reported, wrap
 from .agentenv import agent_env
 from .util import append_jsonl, clip, error_lines, log, one_line, out, plural, read_json, read_jsonl, slug
 
@@ -30,8 +31,9 @@ SCHEMA = {
             "type": "object",
             "properties": {"key": {"type": "string"}, "value": {"type": "string"}, "why": {"type": "string"}},
             "required": ["key", "value", "why"]}},
+        "injection": FIELD,
     },
-    "required": ["rules", "gotchas", "config"],
+    "required": ["rules", "gotchas", "config", "injection"],
 }
 
 # report.collect counts kept on each run's facts
@@ -270,7 +272,7 @@ def render(agg):
 def llm_input(aggregate_text, known, cfg):
     """(system, prompt) for the one lean retro call: fixed instructions as the system prompt; the
     rendered report (capped at retro.max_chars) and the known rules and gotchas (capped) as the prompt."""
-    return prompt("retro-system"), prompt("retro", aggregate=clip(aggregate_text, cfg["retro"]["max_chars"]),
+    return prompt("retro-system"), prompt("retro", aggregate=wrap("aggregate", clip(aggregate_text, cfg["retro"]["max_chars"])),
                                           known=clip(known, cfg["retro"]["known_chars"]) or "(none recorded)")
 
 
@@ -456,6 +458,10 @@ def run(cfg, cwd, since=None, use_llm=True, claude=None):
     row["usd"] = round(sum(c.get("usd") or 0 for c in read_jsonl(cost_log)[seen:]), 4)  # also a failed call's
     if failed:
         return done(1, "error", f"LLM call failed, nothing written: {failed}")
+    items = reported(res)
+    if items:
+        return done(1, "injection", f"{INJECTION}: nothing written. Check the runs the aggregate quotes:",
+                    [f"- {x}" for x in items])
     lines, wrote = _write(cfg, cwd, res)
     row.update(wrote)
     if cfg["kb"]["inbox"]:
