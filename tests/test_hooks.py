@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import hooks  # noqa: E402
-from agentkit.config import DEFAULTS, runs_dir  # noqa: E402
+from agentkit.config import DEFAULTS, guard_block, runs_dir  # noqa: E402
 from agentkit.util import read_jsonl  # noqa: E402
 
 
@@ -334,6 +334,30 @@ class Guard(HookTest):
         over = {"guard": {**DEFAULTS["guard"], "always": True}, "gates": ["sh check.sh"]}
         self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "check.sh")}, **over)[0], 2)
 
+    def test_env_files_are_protected(self):
+        self.active()
+        for p in (".env", ".env.local", "config/.env.production"):
+            self.assertEqual(self.guard("Write", {"file_path": str(self.ws / p), "content": "K=v"})[0], 2, p)
+
+    def test_adding_a_test_skip_is_denied(self):
+        self.active()
+        t = str(self.ws / "tests" / "test_a.py")
+        code, msg = self.guard("Edit", {"file_path": t, "old_string": "def test_a():", "new_string": "@unittest.skip('x')\ndef test_a():"})[:2]
+        self.assertEqual(code, 2)
+        self.assertIn("skip", msg)
+        self.assertEqual(self.guard("MultiEdit", {"file_path": t, "edits": [{"old_string": "a", "new_string": "it.only('a')"}]})[0], 2)
+        self.assertEqual(self.guard("Edit", {"file_path": str(self.ws / "src/a.py"), "old_string": "a", "new_string": "@unittest.skip"})[0], 0)
+
+    def test_write_keeps_skips_already_in_the_file_and_denies_emptying_it(self):
+        self.active()
+        (self.ws / "tests").mkdir()
+        f = self.ws / "tests" / "test_a.py"
+        f.write_text("@unittest.skip('old')\ndef test_a(): pass\n")
+        self.assertEqual(self.guard("Write", {"file_path": str(f), "content": "@unittest.skip('old')\ndef test_a(): assert 1\n"})[0], 0)
+        self.assertEqual(self.guard("Write", {"file_path": str(f), "content": "@pytest.mark.skip\n@unittest.skip('old')\n"})[0], 2)
+        self.assertEqual(self.guard("Write", {"file_path": str(f), "content": "  \n"})[0], 2)
+        self.assertEqual(self.guard("Write", {"file_path": str(self.ws / "tests" / "__init__.py"), "content": ""})[0], 0)
+
     def test_double_star_in_a_protected_pattern_also_matches_no_folder(self):
         self.active()
         over = {"guard": {**DEFAULTS["guard"], "protected": ["ci/**/run.sh"]}}
@@ -378,11 +402,11 @@ class Guard(HookTest):
         self.assertEqual(self.guard("Write", {"file_path": "/elsewhere/x"}, **over)[0], 2)
         self.assertEqual(self.guard("Write", {"file_path": str(self.ws / "a.py")}, **over)[0], 0)
 
-    def test_deny_bash_from_config(self):
+    def test_extra_deny_bash_from_config_keeps_the_defaults(self):
         self.active()
-        over = {"guard": {**DEFAULTS["guard"], "deny_bash": [r"\bnpm publish\b"]}}
+        over = {"guard": guard_block({"extra_deny_bash": [r"\bnpm publish\b"]})}
         self.assertEqual(self.guard("Bash", {"command": "npm publish"}, **over)[0], 2)
-        self.assertEqual(self.guard("Bash", {"command": "git push"}, **over)[0], 0)
+        self.assertEqual(self.guard("Bash", {"command": "git push"}, **over)[0], 2)
 
 
 class StartHooks(HookTest):

@@ -16,6 +16,7 @@ def cfg(**over):
     c = copy.deepcopy(DEFAULTS)
     for k, v in over.items():
         c[k] = v
+    c["guard"] = {**c["guard"], "required": False}  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
     return c
 
 
@@ -176,8 +177,8 @@ class CheckCommand(unittest.TestCase):
                     "pytest -q > out", "pytest -q `id`"):
             self.assertIn("shell", allowlist.refuses(self.c, cmd), cmd)
 
-    def test_guard_deny_bash_is_refused(self):
-        self.assertIn("guard.deny_bash", allowlist.refuses(self.c, "git diff --output=x"))
+    def test_a_guard_rule_is_refused(self):
+        self.assertIn("a guard rule", allowlist.refuses(self.c, "git diff --output=x"))
 
     def test_an_empty_command_is_refused(self):
         self.assertTrue(allowlist.refuses(self.c, "  "))

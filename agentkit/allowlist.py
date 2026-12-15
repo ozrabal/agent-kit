@@ -3,6 +3,8 @@ arbitrary commands: kit commands are read-only, gate and autofix commands are al
 import re
 import shlex
 
+from . import guardrules
+
 # a space before `*`: `git diff*` would also match `git difftool -x <cmd>`; the guard denies the
 # file-writing and command-running flags of these (git --output/--ext-diff, rg --pre)
 READ_ONLY = [
@@ -125,7 +127,7 @@ def _pattern_matches(cmd, pattern):
 
 def refuses(cfg, cmd):
     """Why a ticket's command (stale.py `Check:`) must not run, or "": it must match a rule an implement session
-    gets (rules()), use no shell operators and match no guard.deny_bash pattern."""
+    gets (rules()), use no shell operators and match no guard rule (guardrules.deny_hit)."""
     if not cmd.strip():
         return "the command is empty"
     if SHELL_CHARS.search(cmd):
@@ -134,9 +136,9 @@ def refuses(cfg, cmd):
         words = shlex.split(cmd)
     except ValueError as e:
         return f"it cannot be split into words ({e})"
-    hit = next((p for p in cfg["guard"]["deny_bash"] if re.search(p, cmd)), None)
+    hit = guardrules.deny_hit(cfg, cmd)
     if hit:
-        return f"it matches guard.deny_bash ({hit})"
+        return f"it matches a guard rule ({hit})"
     flat = " ".join(words)
     if not any(_pattern_matches(flat, _pattern(r)) for r in rules(cfg)):
         return "no rule of the implement allowlist allows it (gate and autofix commands, implement.allow_bash, read-only commands)"

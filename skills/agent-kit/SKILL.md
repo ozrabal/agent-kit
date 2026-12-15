@@ -33,7 +33,7 @@ tool calls in 10 minutes you are told to stop retrying: do that, diagnose the ca
 
 Rules for specific paths live in `.knowledge/rules/*.md` (frontmatter `paths: [globs]`, `summary:`).
 `agent-kit kb context` includes the full rules for the files it picks; at session start you get a
-one-line digest. During a loop run a guard (`guard.protected`, `guard.deny_bash`, `guard.always`)
+one-line digest. During a loop run a guard (`guard.extra_protected`, `guard.extra_deny_bash`, `guard.always`; `guard.required` makes run refuse without it)
 blocks edits outside the worktree, on protected paths (git hooks, CI, `.agent`, `.claude`) and on
 files the gates run, and risky Bash (push, reset --hard, curl | sh, gh pr merge). A block is not an
 error to work around: do what the message allows. Changing a protected file the ticket does not name

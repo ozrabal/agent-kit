@@ -77,6 +77,12 @@ class Doctor(unittest.TestCase):
         self.assertFalse(res["config"]["ok"])
         self.assertIn("agent-kit init", res["config"]["hint"])
 
+    def test_old_guard_keys_warn_to_rename(self):
+        cfg = config(self.root, {"gates": [], "guard": {"deny_bash": ["x"]}})
+        cfg["guard"]["_old_keys"] = ["deny_bash"]
+        res = self.results(cfg, FakeRun(HEALTHY))
+        self.assertIn("guard.deny_bash: rename to guard.extra_deny_bash", res["config"]["hint"])
+
     def test_unsafe_allow_bash_warns_with_each_entry(self):
         cfg = config(self.root, {})
         cfg["implement"]["allow_bash"] = ["pytest *", "make *", "npx *"]
@@ -168,15 +174,31 @@ class Doctor(unittest.TestCase):
         (base / ".claude").mkdir(parents=True, exist_ok=True)
         (base / ".claude" / "settings.json").write_text(json.dumps(data))
 
-    def test_hooks_missing_warns_with_install_hint(self):
-        res = self.results(config(self.root, {}), FakeRun(HEALTHY))
-        self.assertTrue(res["hooks"]["warn"])
-        self.assertIn("agent-kit hooks install", res["hooks"]["hint"])
+    def committed(self, settings):
+        """FakeRun answers with settings as origin/<base>'s .claude/settings.json."""
+        return FakeRun({**HEALTHY, "git show": (0, json.dumps(settings))})
 
-    def test_hooks_in_repo_or_user_settings(self):
+    def test_hooks_missing_fails_like_run_would_refuse(self):
+        res = self.results(config(self.root, {}), FakeRun(HEALTHY))
+        self.assertFalse(res["hooks"]["ok"])
+        self.assertIn("agent-kit hooks install", res["hooks"]["hint"])
+        self.assertIn("guard.required", res["hooks"]["hint"])
+
+    def test_hooks_missing_only_warns_when_the_guard_is_not_required(self):
+        cfg = config(self.root, {})
+        cfg["guard"]["required"] = False
+        res = self.results(cfg, FakeRun(HEALTHY))["hooks"]
+        self.assertEqual((res["ok"], res["warn"]), (True, True))
+
+    def test_hooks_only_in_the_working_copy_fail(self):
         from agentkit import hooks
         self.settings(self.root, hooks.merge({}))
-        self.assertFalse(self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]["warn"])
+        self.assertFalse(self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]["ok"])
+
+    def test_hooks_on_origin_or_in_user_settings(self):
+        from agentkit import hooks
+        self.settings(self.root, hooks.merge({}))
+        self.assertFalse(self.results(config(self.root, {}), self.committed(hooks.merge({})))["hooks"]["warn"])
         (self.root / ".claude" / "settings.json").unlink()
         self.settings(self.home, hooks.merge({}))
         self.assertFalse(self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]["warn"])
@@ -184,11 +206,13 @@ class Doctor(unittest.TestCase):
     def test_hooks_checked_also_when_stop_gate_off(self):
         cfg = config(self.root, {})
         cfg["hooks"]["stop_gate"] = False
-        self.assertTrue(self.results(cfg, FakeRun(HEALTHY))["hooks"]["warn"])
+        self.assertFalse(self.results(cfg, FakeRun(HEALTHY))["hooks"]["ok"])
 
     def test_old_install_names_the_missing_events(self):
         self.settings(self.root, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "agent-kit hook stop"}]}]}})
-        hint = self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]["hint"]
+        cfg = config(self.root, {})
+        cfg["guard"]["required"] = False
+        hint = self.results(cfg, FakeRun(HEALTHY))["hooks"]["hint"]
         self.assertIn("PreToolUse", hint)
         self.assertIn("SessionStart", hint)
 
@@ -197,7 +221,7 @@ class Doctor(unittest.TestCase):
         s = hooks.merge({})
         del s["hooks"]["PostToolUseFailure"]
         self.settings(self.root, s)
-        res = self.results(config(self.root, {}), FakeRun(HEALTHY))["hooks"]
+        res = self.results(config(self.root, {}), self.committed(s))["hooks"]
         self.assertTrue(res["warn"])
         self.assertIn("PostToolUseFailure", res["hint"])
 

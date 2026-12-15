@@ -8,14 +8,13 @@ import fnmatch
 import hashlib
 import json
 import os
-import re
 import shlex
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import agentenv, config, gates, kb, protect
+from . import agentenv, config, gates, guardrules, kb, protect
 from .parallel import flock
 from .util import append_jsonl, log, main_root, read_json, read_jsonl, repo_root, sh, write_json
 
@@ -162,16 +161,36 @@ def guard(cfg, data):
         if why:
             return _deny(tool, f"{rel} {why}", f"edit project files inside {root} except "
                          f"{', '.join(g['protected'] + p['files'])} (unless the ticket names the file)", file=path)
+        why = _test_change(cfg, tool, inp, root / rel, rel)
+        if why:
+            return _deny(tool, f"{rel}: {why}", "fix the code so the test passes; a test that is wrong is "
+                         "changed, not skipped or deleted (say so in the PR)", file=path)
         return _outcome(PASS, tool=tool, file=path)
     if tool == "Bash":
         cmd = inp.get("command") or ""
-        hit = next((p for p in g["deny_bash"] if re.search(p, cmd)), None)
+        hit = guardrules.deny_hit(cfg, cmd)
         if hit:
-            return _deny(tool, f"this command matches guard.deny_bash ({hit})",
+            return _deny(tool, f"this command matches a guard rule ({hit})",
                          "read-only git, `agent-kit gates`, and the project's own commands. The driver "
                          "commits, pushes and opens the PR", command=cmd[:300])
         return _outcome(PASS, tool=tool, command=cmd[:300])
     return _outcome(SKIP, tool=tool, note="not a guarded tool")
+
+
+def _test_change(cfg, tool, inp, file, rel):
+    """Why an edit of a test file (loop.tdd.test_paths) is denied, or "": it adds a skip marker, or empties it."""
+    if not guardrules.is_test_file(cfg, rel):
+        return ""
+    if tool == "Write":
+        if not (inp.get("content") or "").strip():
+            return "emptying a test file deletes it" if file.is_file() else ""
+        pairs = [(file.read_text(errors="replace") if file.is_file() else "", inp.get("content"))]
+    elif tool == "MultiEdit":
+        pairs = [(e.get("old_string"), e.get("new_string")) for e in inp.get("edits") or []]
+    else:
+        pairs = [(inp.get("old_string"), inp.get("new_string") or inp.get("new_source"))]
+    return f"it adds a test skip or focus ({guardrules.SKIP_NAMES})" \
+        if any(guardrules.skip_added(o, n) for o, n in pairs) else ""
 
 
 def _protected(cfg, run, root):
@@ -336,6 +355,35 @@ def missing(settings):
     hk = (settings or {}).get("hooks") or {}
     return sorted(event for event, (_, ours) in SETTINGS.items()
                   if not any(h.get("command") == command(ours) for g in hk.get(event, []) for h in g.get("hooks", [])))
+
+
+GUARD_EVENT = "PreToolUse"
+
+
+def committed_settings(cfg, root, run=sh):
+    """.claude/settings.json at <remote>/<base> (what every loop worktree checks out, after a fetch), or {}."""
+    remote, base = cfg["branch"]["remote"], cfg["branch"]["base"]
+    run(["git", "fetch", "-q", remote, base], cwd=root, check=False)
+    r = run(["git", "show", f"{remote}/{base}:.claude/settings.json"], cwd=root, check=False)
+    try:
+        got = json.loads(r.stdout) if r.returncode == 0 else {}
+    except json.JSONDecodeError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def guard_refusal(cfg, root, user_settings=None, run=sh):
+    """Why `run` / `address` must not start, or "": the guard hook is in neither the settings committed at
+    <remote>/<base> nor the user's settings (sessions read both). guard.required: false turns this off."""
+    if not cfg["guard"]["required"]:
+        return ""
+    user = read_json(user_settings or settings_path(), {}) or {}
+    if any(GUARD_EVENT not in missing(s) for s in (user, committed_settings(cfg, root, run))):
+        return ""
+    base = f"{cfg['branch']['remote']}/{cfg['branch']['base']}"
+    return (f"the guard hook ({GUARD_EVENT}: `{command('guard')}`) is not in .claude/settings.json on {base} nor in "
+            f"{settings_path()}: run `agent-kit hooks install`, commit and push .claude/settings.json; or set "
+            "guard.required: false to run unguarded")
 
 
 def installed(settings):

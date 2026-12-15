@@ -139,6 +139,7 @@ class LoopScope(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg = copy.deepcopy(DEFAULTS)
+        self.cfg["guard"]["required"] = False  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
         self.cfg.update(_root=self.tmp.name, _configured=True)
 
     def loop(self, tr, keys=None):
@@ -180,6 +181,7 @@ class RunScope(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cfg = copy.deepcopy(DEFAULTS)
+        self.cfg["guard"]["required"] = False  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
         self.cfg.update(_root=self.tmp.name, _configured=True)
         self.cfg["merge"]["poll_seconds"] = 0
         self.cfg["loop"]["refine"] = "off"

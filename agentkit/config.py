@@ -33,9 +33,13 @@ DEFAULTS = {
     "hooks": {"stop_gate": True, "stop_max_blocks": 2, "file_gate_timeout": 60, "note_chars": 600,
               "error_window_hours": 24,
               "repeat_limit": 3},  # the n-th identical failed tool call in a session (10 min) gets "stop and diagnose"; 0 = off
-    "guard": {  # PreToolUse scope guard; active during a loop run, or always when "always" is true
+    # PreToolUse scope guard; active during a loop run, or always when "always" is true. protected and deny_bash
+    # are the defaults: a project adds to them with extra_protected / extra_deny_bash and cannot remove them
+    "guard": {
         "always": False,
-        "protected": [".git/**", ".agent/**", ".claude/**", ".github/**", ".husky/**", ".githooks/**"],
+        "required": True,  # run / address refuse while the guard hook is not committed (or in the user's settings)
+        "extra_protected": [], "extra_deny_bash": [],
+        "protected": [".git/**", ".agent/**", ".claude/**", ".github/**", ".husky/**", ".githooks/**", "**/.env*"],
         "deny_bash": [
             r"\bgit\s+push\b", r"\bgit\s+reset\s+--hard\b", r"\bgh\s+pr\s+merge\b",
             r"\brm\s+(-\S+\s+)*(/|~/?|\$HOME/?)(\*|\s|$)",  # rm -rf / or ~
@@ -44,6 +48,12 @@ DEFAULTS = {
             r"\b(cp|mv)\b[^;&|]*\s(~|\$HOME)(/\S*)?\s*($|[;&|])",
             # read-only commands of the allowlist that can write files or run a program
             r"\bgit\b[^;&|]*\s--(output|ext-diff)\b", r"\bgit\s+difftool\b", r"\brg\b[^;&|]*\s--pre\b",
+            # skipping or rewriting the project's checks and history
+            # (`git push` above covers force pushes too)
+            r"--no-verify\b", r"\bgit\s+commit\b.*\s-[a-zA-Z]*n[a-zA-Z]*(\s|$)", r"\bHUSKY=0\b", r"\bcore\.hooksPath\b",
+            r"(~|\$HOME|\$\{HOME\}|/(Users|home)/[^/\s]+)/\.(ssh|aws|claude)\b",  # credentials, the user's Claude settings
+            r"(>>?|\btee\s+(-\S+\s+)*)\s*\S*\.env\b", r"\b(cp|mv)\b.*\s\S*\.env[\w.-]*\s*$",  # writes to .env*
+            r"\bsed\b.*\s-i\S*\s(.*\s)?\S*\.env[\w.-]*(\s|$)",
         ],
     },
     # policy "pause": a human merges; "auto": a follow-up poll (run --wait, address) merges a PR once CI is green,
@@ -181,10 +191,28 @@ def unknown_keys(user, defaults, prefix=""):
     return found
 
 
+GUARD_LISTS = (("protected", "extra_protected"), ("deny_bash", "extra_deny_bash"))
+
+
+def guard_block(user_guard):
+    """The guard settings in effect: each default list plus the project's extra_* entries, and its entries under
+    the old key (protected, deny_bash: they used to replace the defaults, now they only add). `_old_keys` lists the
+    old keys the project still uses (doctor asks to rename them)."""
+    user_guard = user_guard if isinstance(user_guard, dict) else {}
+    g = _merge(copy.deepcopy(DEFAULTS["guard"]), user_guard)
+    for key, extra in GUARD_LISTS:
+        added = [*(user_guard.get(key) or []), *(user_guard.get(extra) or [])]
+        g[key] = list(dict.fromkeys([*DEFAULTS["guard"][key], *added]))
+    g["_old_keys"] = [key for key, _ in GUARD_LISTS if key in user_guard]
+    return g
+
+
 def load(cwd=None):
     root = main_root(cwd)
     user = read_json(config_path(root), {})
     cfg = _merge(copy.deepcopy(DEFAULTS), user)
+    if isinstance(user, dict):
+        cfg["guard"] = guard_block(user.get("guard"))
     cfg["_root"] = str(root)
     cfg["_configured"] = bool(user)
     return cfg

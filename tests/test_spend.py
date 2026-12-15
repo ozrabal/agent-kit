@@ -22,6 +22,7 @@ def config(**over):
     cfg = copy.deepcopy(DEFAULTS)
     for k, v in over.items():
         cfg[k] = {**cfg[k], **v} if isinstance(v, dict) and isinstance(cfg.get(k), dict) else v
+    cfg["guard"] = {**cfg["guard"], "required": False}  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
     return cfg
 
 
