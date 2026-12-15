@@ -225,7 +225,7 @@ class Follow(unittest.TestCase):
 
     def cfg(self, **over):
         c = copy.deepcopy(DEFAULTS)
-        c.update(_root=str(self.repo), gates=[])
+        c.update(_root=str(self.repo), gates=[], guard={**c["guard"], "required": False})  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
         for section, vals in over.items():
             c[section] = {**c[section], **vals} if isinstance(vals, dict) else vals
         return c

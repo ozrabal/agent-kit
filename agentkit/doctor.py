@@ -56,8 +56,10 @@ def check_config(ctx):
     user = read_json(path)
     if not isinstance(user, dict):
         return [result("config", False, f"{path} is not a JSON object")]
-    bad = unknown_keys(user, DEFAULTS)
-    return [warning("config", "unknown keys (typo?): " + ", ".join(bad)) if bad else result("config", True)]
+    notes = [f"unknown keys (typo?): {', '.join(bad)}"] if (bad := unknown_keys(user, DEFAULTS)) else []
+    notes += [f"guard.{k}: rename to guard.extra_{k} (it adds to the defaults, it cannot replace them)"
+              for k in ctx.cfg["guard"].get("_old_keys") or []]
+    return [warning("config", "; ".join(notes)) if notes else result("config", True)]
 
 
 def check_labels(ctx):
@@ -98,6 +100,11 @@ def check_knowledge_base(ctx):
 
 
 def check_hooks(ctx):
+    """A failure when `run` would refuse (guard.required: the guard hook not on <remote>/<base> nor in the user's
+    settings); otherwise a warning for any other agent-kit hook missing from both settings files."""
+    why = hooks.guard_refusal(ctx.cfg, ctx.cfg["_root"], ctx.user_settings, run=ctx.run)
+    if why:
+        return [result("hooks", False, why)]
     paths = [hooks.settings_path(ctx.cfg["_root"]), ctx.user_settings]
     gaps = [hooks.missing(read_json(p, {})) for p in paths]  # per settings file
     if not all(gaps):  # one file has every hook

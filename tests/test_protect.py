@@ -97,7 +97,7 @@ class Visible(unittest.TestCase):
     def test_line_lists_patterns_gate_files_and_the_ticket_rule(self):
         cfg = config(gates=["sh scripts/check.sh"])
         self.assertEqual(protect.line(cfg, TRACKED),
-                         ".git/**, .agent/**, .claude/**, .github/**, .husky/**, .githooks/**; gate files: "
+                         ".git/**, .agent/**, .claude/**, .github/**, .husky/**, .githooks/**, **/.env*; gate files: "
                          "scripts/check.sh; a ticket that names a file unlocks it (not .git/**, .agent/**, .claude/**)")
         self.assertIn("gate files: none;", protect.line(config(), TRACKED))
 

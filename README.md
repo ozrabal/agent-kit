@@ -111,7 +111,7 @@ Check: `python3 -m unittest tests.test_cli`
   command in single backticks (a list marker or bold around `Check:` is fine). A line starting with `Check:`
   without one backticked command fails the refine check. A check is a command that fails now and passes once
   the ticket is done. It must pass the implement allowlist rules (read-only commands, gate and autofix
-  commands, `implement.allow_bash`), use no shell operators and match no `guard.deny_bash` pattern, else the
+  commands, `implement.allow_bash`), use no shell operators and match no guard rule, else the
   refine check fails and the loop never runs it.
 - **Blocked by** (`tracker.blocked_by_heading`): `#n` items; the ticket waits until they are done.
 
@@ -338,7 +338,7 @@ already dead. `loop.triage` (default `true`; `false` = no checks, as before):
 3. **Check** (in the fresh worktree, after `workspace.setup`, before implement; once per fresh start, not on
    resume): every ``Check: `<command>` `` line of the body (see [Ticket format](#ticket-format)). Each command
    must pass the implement allowlist rules (`allowlist.rules`: read-only commands, gate and autofix commands,
-   `implement.allow_bash`), use no shell operators and match no `guard.deny_bash` pattern, else the ticket is
+   `implement.allow_bash`), use no shell operators and match no guard rule, else the ticket is
    stale and none runs. Each runs without a shell, with the gate environment (secrets stripped), up to
    `loop.check_timeout` (default 600; it replaces `loop.triage_timeout`, which is no longer read) seconds. Every check exiting 0 = the work is done or the ticket is
    stale; any check exiting 126/127 (or unable to start) = the check is broken; otherwise (one still failing
@@ -709,8 +709,9 @@ Secrets (the implement session reads untrusted ticket text, so it must not see t
 
 Protected inputs (the implement session must not change what judges its work):
 
-- `guard.protected` (globs; `**` crosses folders and also matches none) defaults to `.git/**`,
-  `.agent/**`, `.claude/**`, `.github/**`, `.husky/**`, `.githooks/**`. At run start the loop also
+- `guard.protected` (globs; `**` crosses folders and also matches none) is `.git/**`,
+  `.agent/**`, `.claude/**`, `.github/**`, `.husky/**`, `.githooks/**`, `**/.env*`. A project adds globs
+  with `guard.extra_protected` and cannot remove these. At run start the loop also
   collects the gate files: tracked files (on `origin/<base>`) that a gate, autofix or file-gate command
   names as a word or a `--flag=value`, from the repo root or the command's `cwd` (e.g. `scripts/check.sh`
   in `bash scripts/check.sh`). Both go
@@ -749,13 +750,30 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   `agent-kit log <n> [step]` lists a ticket's calls under `## hooks` (matched by Claude session id),
   `agent-kit report` counts them per ticket (`hooks`: all rows incl. `gates`, `edit_blk`, `stop_blk`, `guard_blk`, `gates_blk`, `repeat_blk`, `hook_err`) and
   `doctor` warns about hook errors in the last `hooks.error_window_hours` (default `24`).
-- `guard.*`: a PreToolUse scope guard (`agent-kit hook guard`). During a loop run (a run whose
+- `guard.*`: a PreToolUse scope guard (`agent-kit hook guard`). It is a tripwire, not a security
+  boundary: it catches a session's mistakes and casual prompt injection, but a determined session can still
+  find a command it does not recognise. The boundaries are the Bash allowlist, the stripped environment, the
+  protected-files check and you reviewing the PR. During a loop run (a run whose
   worktree is the session's checkout and that is still implementing or fixing) it blocks
   Edit/Write/MultiEdit/NotebookEdit outside the worktree, on `guard.protected` paths or on the run's
-  gate files (see Protected inputs above), and Bash commands matching a
-  `guard.deny_bash` regex (default: `git push`, `git reset --hard`, `rm -rf /`, `curl ... | sh`,
-  `gh pr merge`, `rm -rf ~`, redirects, `tee`, `cp`, `mv` into `~/`, `git --output`/`--ext-diff`/`difftool`,
-  `rg --pre`). The block message says what is allowed instead. Outside a
+  gate files (see Protected inputs above), edits of test files (`loop.tdd.test_paths`) that add a skip or
+  focus (`.only(`, `it.skip`, `@pytest.mark.skip`, `@unittest.skip`, `xit(`) or empty the file, and Bash
+  commands matching a guard rule: `git push` (any, forced ones included), `git reset --hard`,
+  `rm -rf /`, `curl ... | sh`, `gh pr merge`, `rm -rf ~`, redirects, `tee`, `cp`, `mv` into `~/`,
+  `git --output`/`--ext-diff`/`difftool`, `rg --pre`, `--no-verify` (and `git commit -n`), `HUSKY=0`,
+  `core.hooksPath` (also as `git -c`), any mention of `~/.ssh`, `~/.aws` or `~/.claude`, writes to `.env*`
+  (redirects, `tee`, `cp`/`mv` onto it, `sed -i`), and `rm`/`git rm`/`unlink` of a test file or `mv`/`git mv`
+  of one out of the test paths. A command is normalised first: `$IFS`/`${IFS}` read as a space, split into
+  shell words (quotes removed, so `g"it"` is `git`; a quoted argument with spaces stays one word, so
+  `grep "git push"` is not a push), every git option before the subcommand dropped (`-c`, `-C`,
+  `--work-tree`, `--no-pager`, ...), and each part between `;`, `&&`, `||`, `|`, `&` and newlines checked on its
+  own (so `g"it" -c x=y push` is `git push`). A project adds regexes with `guard.extra_deny_bash` and cannot
+  remove the defaults; entries under the old keys `guard.deny_bash` and `guard.protected` are added too, and
+  doctor (`config`) asks to rename them. The block message says what is allowed instead.
+- `guard.required` (default `true`): `run` and `address` (parallel children too) refuse to start while the
+  guard hook is in neither `.claude/settings.json` on `<remote>/<base>` (what every worktree checks out;
+  fetched first) nor the user's `~/.claude/settings.json`: run `agent-kit hooks install`, commit and push.
+  `doctor` (`hooks`) fails with the same message; with `false` the loop runs unguarded and doctor only warns. Outside a
   run it does nothing unless `guard.always` is `true` (then the repo is the scope). Denials show in
   `agent-kit log <n>` as `hook guard ...: BLOCK`, in `agent-kit report` as `guard_blk`, and in
   `doctor` (last `hooks.error_window_hours`).

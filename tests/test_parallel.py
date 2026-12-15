@@ -222,6 +222,7 @@ class RepoCase(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "seed")
         git(self.repo, "push", "-q", "origin", "main")
         self.cfg = copy.deepcopy(DEFAULTS)
+        self.cfg["guard"]["required"] = False  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
         self.cfg.update(_root=str(self.repo), _configured=True)
         self.cfg["workspace"]["dir"] = str(root / "wt")
         self.cfg["loop"]["parallel"] = 2

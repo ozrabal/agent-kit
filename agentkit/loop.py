@@ -238,8 +238,10 @@ def fix_model(cfg, rnd, last):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep):
+    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
+                 user_settings=None):
         self.cfg = cfg
+        self.user_settings = user_settings  # the user's Claude settings (None: ~/.claude/settings.json)
         self.sleep = sleep  # the poll and retry waits of `run --wait` (tests pass a recorder)
         self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
@@ -1775,7 +1777,8 @@ class Loop:
 
     # --- the loop ----------------------------------------------------------
     def _refused(self):
-        why = allowlist.refusal(self.cfg) or agentenv.env_error(self.cfg, self.environ)
+        why = (allowlist.refusal(self.cfg) or agentenv.env_error(self.cfg, self.environ)
+               or hooks.guard_refusal(self.cfg, self.root, self.user_settings))
         if why:
             log(f"refusing to start: {why}")
         return bool(why)

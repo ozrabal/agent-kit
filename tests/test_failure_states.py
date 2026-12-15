@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentkit import followup, report, util  # noqa: E402
+from agentkit import followup, hooks, report, util  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
 
@@ -128,7 +128,8 @@ class Repo(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", "seed")
         git(self.repo, "push", "-q", "origin", "main")
         self.cfg = config(_root=str(self.repo), _configured=True, gates=[{"name": "check", "cmd": "exit 0"}],
-                          workspace={"dir": str(root / "wt")}, loop={"refine": "off"})
+                          workspace={"dir": str(root / "wt")}, loop={"refine": "off"},
+                          guard={"required": False})  # the guard-hooks refusal has its own tests (test_failure_states.GuardHooksRequired)
         self.change = False
         self.tr = Tracker()
 
@@ -534,5 +535,67 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(run["status"], "queued")
 
 
+class GuardHooksRequired(Repo):
+    """run and address refuse while the guard hook is in neither origin/<base>'s .claude/settings.json nor the
+    user's settings (guard.required: false overrides)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["guard"]["required"] = True
+
+    def guarded_loop(self, user_settings=None):
+        return Loop(self.cfg, claude=self.claude, tracker=self.tr, environ={"PATH": "/usr/bin:/bin"},
+                    user_settings=user_settings or Path(self.tmp.name) / "home" / ".claude" / "settings.json")
+
+    def refused(self, lp):
+        with redirect_stderr(io.StringIO()) as err:
+            got = lp._refused()
+        return got, err.getvalue()
+
+    def commit_hooks(self, settings):
+        (self.repo / ".claude").mkdir(exist_ok=True)
+        (self.repo / ".claude" / "settings.json").write_text(json.dumps(settings))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "hooks")
+
+    def test_run_refuses_without_committed_guard_hooks(self):
+        with redirect_stderr(io.StringIO()) as err:
+            code = self.guarded_loop().run()
+        self.assertEqual(code, 2)
+        self.assertIn("guard hook", err.getvalue())
+        self.assertIn("agent-kit hooks install", err.getvalue())
+        self.assertIn("guard.required", err.getvalue())
+
+    def test_address_refuses_too(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.guarded_loop().address_now(7), 2)
+
+    def test_hooks_committed_but_not_pushed_still_refuse(self):
+        self.commit_hooks(hooks.merge({}))
+        self.assertTrue(self.refused(self.guarded_loop())[0])
+
+    def test_hooks_on_origin_base_pass(self):
+        self.commit_hooks(hooks.merge({}))
+        git(self.repo, "push", "-q", "origin", "main")
+        self.assertEqual(self.refused(self.guarded_loop()), (False, ""))
+
+    def test_hooks_in_user_settings_pass(self):
+        user = Path(self.tmp.name) / "home" / ".claude" / "settings.json"
+        user.parent.mkdir(parents=True)
+        user.write_text(json.dumps(hooks.merge({})))
+        self.assertFalse(self.refused(self.guarded_loop(user))[0])
+
+    def test_other_hooks_without_the_guard_refuse(self):
+        s = hooks.merge({})
+        del s["hooks"]["PreToolUse"]
+        self.commit_hooks(s)
+        git(self.repo, "push", "-q", "origin", "main")
+        self.assertTrue(self.refused(self.guarded_loop())[0])
+
+    def test_required_false_overrides(self):
+        self.cfg["guard"]["required"] = False
+        self.assertFalse(self.refused(self.guarded_loop())[0])
+
 if __name__ == "__main__":
     unittest.main()
+
