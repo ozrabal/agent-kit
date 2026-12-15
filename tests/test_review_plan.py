@@ -20,6 +20,16 @@ def cfg(**review):
 
 
 class ReviewPlan(unittest.TestCase):
+    def test_risky_pattern_match_raises_a_small_change_to_full(self):
+        m = [{"pattern": "eval", "file": "src/a.py", "line": 3, "text": "eval(x)"}]
+        p = review_plan(cfg(skip_under_lines=10), ["src/a.py"], 3, "x", risky=m)
+        self.assertEqual(p, {"run": True, "model": "opus", "tier": "full",
+                             "reason": "risky pattern eval at src/a.py:3"})
+
+    def test_risky_pattern_match_does_not_review_docs_only(self):
+        m = [{"pattern": "eval", "file": "README.md", "line": 3, "text": "eval(x)"}]
+        self.assertFalse(review_plan(cfg(), ["README.md"], 3, "x", risky=m)["run"])
+
     def test_docs_only_skips(self):
         self.assertEqual(review_plan(cfg(), ["README.md", "docs/a/b.txt"], 40, AC),
                          {"run": False, "model": None, "reason": "docs only", "tier": "skip"})
@@ -133,7 +143,7 @@ class CacheFriendlyPrompts(unittest.TestCase):
 
     def test_review_prompt_is_variable_part_only_in_order(self):
         text = prompt("review", key="#7", ticket="BODY", conventions="CONV", base="origin/main",
-                      stat="STAT", diff="DIFF")
+                      stat="STAT", diff="DIFF", forced="")
         self.assertNotIn("## What to do", text)
         idx = [text.index(x) for x in ("CONV", "BODY", "STAT", "DIFF")]
         self.assertEqual(idx, sorted(idx))

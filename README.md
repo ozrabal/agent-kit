@@ -602,11 +602,23 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 - The script decides whether and with which model the review runs (`review_plan`): no review when
   every changed file matches `review.skip_paths`, or when the diff has at most
   `review.skip_under_lines` changed lines and the ticket has no acceptance criteria (an
-  "Acceptance criteria" heading or a `- [ ]` checklist); `models.review` for `review.risky_paths` or
-  more than `review.light_max_lines` lines, `models.review_light` otherwise. The decision is logged
+  "Acceptance criteria" heading or a `- [ ]` checklist); `models.review` for `review.risky_paths`, a risky
+  pattern in an added line (below) or more than `review.light_max_lines` lines, `models.review_light` otherwise. The decision is logged
   (`review plan: ...`), stored in `state.json` (`plan` on each `reviews` entry), listed by `agent-kit log <n>` under
   `## review plan`, counted by `agent-kit report` (`rv_skip`, `rv_light`, `rv_full`, plus review
   cost `rv_usd`, `rv_cache_r` and unproven findings `rv_unprov`) and stated in the PR ("Automated review skipped: <reason>").
+- Risky patterns (`riskscan.py`, no LLM): the added lines of the diff are matched against a closed table:
+  `eval(`, `exec(`, `shell=True`, `verify=False`, `pickle.load`/`loads`, `yaml.load(` without a `Safe`
+  loader, `.innerHTML =`, `dangerouslySetInnerHTML`, `${{ github.event.` on a workflow `run:` line or in its `run: |`
+  block and `pull_request_target` (both in `.github/workflows/*.yml` only), and hard-coded tokens (the
+  inbox's token patterns; the matched line is stored and shown as `(redacted)`). `review.patterns` adds
+  project regexes; defaults cannot be removed; one that does not compile is skipped (logged, and a
+  `doctor` warning). Any match makes
+  the review full (even under `skip_under_lines`, never for docs-only changes) and adds a "Forced checks"
+  section to the review prompt: each match (`file:line`, pattern, the line in `<diff>`) for the reviewer to
+  judge. A few lines per match, nothing without one. Matches are logged (`risky patterns: ...`), stored on
+  the review (`risky` in `state.json` `reviews`), listed by `agent-kit log <n>` (`## review plan`:
+  `risky: eval `a.py:3``) and in the PR (`Automated review`: "Risky patterns checked").
 - Prompts put stable text first: the review's instructions are its system prompt
   (`prompts/review-system.md`, the same for every ticket), so repeated reviews can read it from the
   prompt cache; the user message holds only conventions/rules, ticket, diff stat and diff. The
@@ -793,7 +805,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   this hook show it as missing in `doctor` (`PostToolUseFailure`): rerun `agent-kit hooks install`.
 - `review.*` decides the review (see Token use): `skip_paths` (default `["*.md", "docs/**",
   "*.txt"]`), `skip_under_lines` (default `0` = never skip by size), `risky_paths` (default `[]`,
-  e.g. `["**/auth/**", "**/migrations/**"]`), `light_max_lines` (default `300`). Models:
+  e.g. `["**/auth/**", "**/migrations/**"]`), `patterns` (default `[]`, regexes added to the risky
+  patterns), `light_max_lines` (default `300`). Models:
   `models.review` (default `opus`) and `models.review_light` (default `sonnet`); both use
   `budget_usd.review`. `verify` (default `true`) and `verify_max` (default `5`): the verifier of blocking
   findings, `models.verify` / `budget_usd.verify` (see "A verifier checks blocking findings"). Globs as for rules: `*` crosses folders, `**/x` also matches `x`, `a/**/b` also matches `a/b`.

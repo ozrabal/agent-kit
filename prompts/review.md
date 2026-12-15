@@ -4,7 +4,7 @@ $conventions
 ## Ticket $key (the spec)
 $ticket
 
-## Diff stat (vs $base)
+$forced## Diff stat (vs $base)
 $stat
 
 ## Diff

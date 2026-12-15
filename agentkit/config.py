@@ -109,6 +109,9 @@ DEFAULTS = {
         "skip_paths": ["*.md", "docs/**", "*.txt"],  # every changed file matches: no review
         "skip_under_lines": 0,  # skip at or under this many lines (0 = never), unless criteria
         "risky_paths": [],  # any changed file matches: models.review
+        # regexes added to riskscan.DEFAULTS (never replacing them): a match in an added line is a forced check of
+        # the review and makes it full
+        "patterns": [],
         "light_max_lines": 300,  # above this: models.review, else models.review_light
         # a fresh lean call (models.verify) checks each blocking finding against its file's diff; REFUTED ones do
         # not fail the round (PR body: Disputed). Up to verify_max per round; the rest still block
