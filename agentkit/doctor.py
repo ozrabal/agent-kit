@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, scope, spend, summary, tdd, trust
+from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -213,6 +213,14 @@ def check_allow_bash(ctx):
                                   + "; ".join(map(allowlist.describe, found)) + f"; {then}")]
 
 
+def check_review_patterns(ctx):
+    """review.patterns entries that are not valid regexes (the review skips them)."""
+    bad = riskscan.compiled(ctx.cfg["review"]["patterns"])[1]
+    if not bad:
+        return [result("review.patterns", True)]
+    return [warning("review.patterns", f"not valid regexes, skipped by the review: {', '.join(map(str, bad))}")]
+
+
 def check_secrets(ctx):
     """Secret names kept out of sessions and gates (names only); workspace.env ${VAR}s that are not set;
     literal workspace.env values whose names look like secrets (they sit in the committed config)."""
@@ -409,7 +417,7 @@ def check_needs_you(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
-          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_secrets, check_trust, check_protected,
+          check_gates, check_tdd, check_loop_modes, check_allow_bash, check_review_patterns, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 

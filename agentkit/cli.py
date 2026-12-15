@@ -199,6 +199,7 @@ def main(argv=None):
             print(f"## {f.stem}")
             print("\n".join(llm.render_log(f, cwd=ws)) or "(empty)")
         if planned and not a.step:
+            from . import riskscan
             from .report import finding_at
             print("## review plan")
             for i, rv in enumerate(planned, 1):
@@ -209,7 +210,8 @@ def main(argv=None):
                             for f in rv.get("findings") or [] if f.get("verify")]
                 print(f"{i}. {p['tier'].upper()}{model}: {p['reason']}"
                       + (f"; unproven (downgraded to minor): {', '.join(unproven)}" if unproven else "")
-                      + (f"; verify: {', '.join(verdicts)}" if verdicts else ""))
+                      + (f"; verify: {', '.join(verdicts)}" if verdicts else "")
+                      + (f"; risky: {riskscan.log_line(rv['risky'])}" if rv.get("risky") else ""))
         if notes:
             print("\n".join(notes))
         if hook_rows:

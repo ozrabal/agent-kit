@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, scope, spend, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, riskscan, scope, spend, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -181,10 +181,11 @@ FRESH = (None, "abandoned", "stale")  # run statuses a picked ticket starts from
 LOCKS_KEPT = 40  # state.json keeps the last lock events (taken, released, stale, busy)
 
 
-def review_plan(cfg, changed, diff_lines, body="", reviewed=None):
+def review_plan(cfg, changed, diff_lines, body="", reviewed=None, risky=()):
     """Whether the review runs and with which model: {"run", "model", "reason", "tier": skip|light|full}. Pure.
-    reviewed: the highest tier an earlier round of this ticket ran; a re-review never goes below it."""
-    p = _plan(cfg, changed, diff_lines, body)
+    reviewed: the highest tier an earlier round of this ticket ran; a re-review never goes below it.
+    risky: riskscan matches in the added lines; any one makes a review of code full."""
+    p = _plan(cfg, changed, diff_lines, body, risky)
     if reviewed and TIERS.index(p["tier"]) < TIERS.index(reviewed):
         model = cfg["models"]["review" if reviewed == "full" else "review_light"]
         p = {"run": True, "model": model, "tier": reviewed,
@@ -192,13 +193,16 @@ def review_plan(cfg, changed, diff_lines, body="", reviewed=None):
     return p
 
 
-def _plan(cfg, changed, diff_lines, body):
+def _plan(cfg, changed, diff_lines, body, risky=()):
     r, m = cfg["review"], cfg["models"]
     if kb.docs_only(changed, r["skip_paths"]):
         return {"run": False, "model": None, "reason": "docs only", "tier": "skip"}
-    risky = next((p for p in changed if r["risky_paths"] and kb.matches(p, r["risky_paths"])), None)
     if risky:
-        return {"run": True, "model": m["review"], "reason": f"risky path {risky}", "tier": "full"}
+        return {"run": True, "model": m["review"], "tier": "full",
+                "reason": f"risky pattern {risky[0]['pattern']} at {riskscan.location(risky[0])}"}
+    path = next((p for p in changed if r["risky_paths"] and kb.matches(p, r["risky_paths"])), None)
+    if path:
+        return {"run": True, "model": m["review"], "reason": f"risky path {path}", "tier": "full"}
     if changed and r["skip_under_lines"] > 0 and diff_lines <= r["skip_under_lines"] \
             and not has_criteria(body, cfg["refine"]["criteria_heading"]):
         return {"run": False, "model": None, "tier": "skip",
@@ -984,15 +988,23 @@ class Loop:
                     for a, d, *_ in (l.split("\t") for l in numstat.splitlines() if l.count("\t") >= 2))
         hist = run["reviews"] or []
         ran = [rv["plan"]["tier"] for rv in hist if rv.get("plan") and rv["plan"]["run"]]
-        plan = review_plan(c, changed, lines, issue["body"], reviewed=max(ran, key=TIERS.index, default=None))
+        diff = out(["git", "diff", "-U3", rng, "--", ".", *ex], cwd=ws)
+        risky = riskscan.scan(diff, c["review"]["patterns"])
+        bad = riskscan.compiled(c["review"]["patterns"])[1]
+        if bad:
+            log(f"review.patterns: skipped {len(bad)} that do not compile: {', '.join(map(str, bad))}")
+        if risky:
+            log(f"risky patterns: {len(risky)} ({', '.join(riskscan.location(m) for m in risky[:5])}"
+                + (", ..." if len(risky) > 5 else "") + ")")
+        plan = review_plan(c, changed, lines, issue["body"], reviewed=max(ran, key=TIERS.index, default=None),
+                           risky=risky)
         log(f"review plan: {plan['tier'].upper()}{' ' + plan['model'] if plan['run'] else ''} ({plan['reason']})")
         if not plan["run"]:
-            res = _stamped({"skipped": plan["reason"], "pass": True, "plan": plan})
+            res = _stamped({"skipped": plan["reason"], "pass": True, "plan": plan, "risky": risky})
             run.set(reviews=hist + [res])
             return res, [], []
         stat = out(["git", "diff", "--stat", rng, "--", ".", *ex], cwd=ws)
-        diff = out(["git", "diff", "-U3", rng, "--", ".", *ex], cwd=ws)
-        text = prompt("review", key=issue["key"], ticket=untrusted.ticket(issue["title"], issue["body"]),
+        text = prompt("review", forced=riskscan.forced_section(risky), key=issue["key"], ticket=untrusted.ticket(issue["title"], issue["body"]),
                       conventions=kb.review_rules(c, ws, changed), base=self.upstream, stat=untrusted.wrap("diff", stat),
                       diff=untrusted.wrap("diff", clip(diff, c["review"]["diff_chars"])) + (
                           "\n(diff truncated: Read the remaining files listed in the stat)" if len(diff) > c["review"]["diff_chars"] else ""))
@@ -1003,7 +1015,7 @@ class Loop:
                            env=agentenv.agent_env(c, self.environ))
         findings = prove(res["findings"], c["review"]["block_on"], changed, lambda p: _in_checkout(ws, p))
         unmet = [x for x in res["criteria"] if not x["met"]]
-        res = _stamped({**res, "findings": findings, "plan": plan,
+        res = _stamped({**res, "findings": findings, "plan": plan, "risky": risky,
                         "pass": not report.blocking(findings, c["review"]["block_on"]) and not unmet})
         run.set(reviews=(run["reviews"] or []) + [res])  # saved before verifying: an Injected stop keeps the review
         self._injected(run, "review", res)  # before any verify call
@@ -1490,6 +1502,8 @@ class Loop:
                       f"{'Passed' if last.get('pass') else 'Not passed'} after {len(reviews)} round(s)"
                       + (f", reviewed by {plan['model']} ({plan['reason']})." if plan else ".")]
             parts += [f"- [x] {x['criterion']}" if x["met"] else f"- [ ] {x['criterion']}" for x in last["criteria"]]
+            if last.get("risky"):
+                parts += ["", "Risky patterns checked:"] + [f"- `{riskscan.location(m)}` {m['pattern']}" for m in last["risky"]]
             block = report.blocking(last["findings"], c["review"]["block_on"])
             if block and not last.get("pass"):
                 parts += ["", "Blocking findings left:"] + [
