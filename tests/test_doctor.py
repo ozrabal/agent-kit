@@ -373,6 +373,9 @@ class LoopModes(unittest.TestCase):
         self.assertTrue(self.check(loop={"questions": {"enabled": True, "max_rounds": 1}})["questions"]["ok"])
         self.assertFalse(self.check(loop={"questions": {"enabled": "yes", "max_rounds": 1}})["questions"]["ok"])
         self.assertFalse(self.check(loop={"questions": {"enabled": True, "max_rounds": 0}})["questions"]["ok"])
+        self.assertTrue(self.check(loop={"questions": {"enabled": True, "max_rounds": 1, "default_after_hours": 24}})["questions"]["ok"])
+        self.assertFalse(self.check(loop={"questions": {"enabled": True, "max_rounds": 1, "default_after_hours": 0}})["questions"]["ok"])
+        self.assertFalse(self.check(loop={"questions": {"enabled": True, "max_rounds": 1, "default_after_hours": "1d"}})["questions"]["ok"])
 
     def test_merge_policy(self):
         self.assertTrue(self.check()["merge"]["ok"] and not self.check()["merge"]["warn"])

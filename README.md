@@ -404,12 +404,22 @@ and return `questions`, each with the question, 2-4 options, the option it recom
 do this only for a decision that the ticket, the code and the context pack cannot settle, and where a
 wrong guess would mean redoing the work. Then:
 
-- the loop posts the questions as one issue comment (lettered options, the recommendation, a
+- the loop posts the questions as one issue comment (numbered questions, options A/B/C/D with the
+  recommended one marked, the expected answer format, a
   `<!-- agent-kit questions #N round R -->` marker), swaps `in-progress` -> `needs-human` and sets the run's
   status to `questions`. No PR is opened, the worktree and session are kept, and the loop goes on with the
   next ticket. A run waiting on questions takes no PR slot;
-- you answer in a comment on the issue (e.g. `1: b, keep the old API`). An answer is any comment after the
-  questions comment by a trusted author (`pr.trusted_associations`), not a bot and not the kit's own;
+- you answer in a comment on the issue, one letter per question: `1A 2C` (also `1: a`, `2) c`, lowercase,
+  with free text after a choice) or in free text. Choices are read only at the start of the comment, up to
+  the first word that is not a choice (numbers or letters out of range are ignored), so numbers in free
+  text are never taken for choices. The resume prompt spells out each chosen option in full
+  (`## Chosen options`) and keeps your words as written. An answer is any comment after the questions
+  comment by a trusted author (`pr.trusted_associations`), not a bot and not the kit's own;
+- with `"default_after_hours": N` (default `null`: wait forever) and no answer after N hours, the loop takes
+  the recommended options, records them in the round (`defaulted`: hours and reply in `state.json`), tells
+  the agent no human answered, and adds a line under "Concerns" in the PR (`No answer on issue #N after Nh:
+  took the recommended options 1A 2C`). It only does this when every question has a recommended option;
+  otherwise the run log says so when the questions are posted and the ticket waits for you;
 - the next `agent-kit run`, every `run --wait` iteration (while a PR slot is free) or `agent-kit run --ticket N`
   finds it, labels the issue back to `in-progress` and resumes the implement session with the questions and
   your answer (`prompts/answer.md`, `budget_usd.implement`). If the resume fails, it starts a fresh session

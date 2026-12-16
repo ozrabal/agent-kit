@@ -32,9 +32,9 @@ class Pure(unittest.TestCase):
     def test_comment_lists_options_recommendation_and_marker(self):
         text = questions.comment("#7", 7, 1, [Q])
         self.assertIn("### 1. Keep the old API?", text)
-        self.assertIn("- **a)** yes, deprecate", text)
-        self.assertIn("- **b)** no, remove", text)
-        self.assertIn("Recommended: a (callers)", text)
+        self.assertIn("- **A)** yes, deprecate (recommended: callers)", text)
+        self.assertIn("- **B)** no, remove\n", text)
+        self.assertIn("`1A`", text)
         self.assertTrue(text.endswith(questions.marker(7, 1)))
 
     def test_answers_only_after_the_questions_by_trusted_humans(self):
@@ -52,9 +52,55 @@ class Pure(unittest.TestCase):
         c1, c2 = cm(questions.comment("#7", 7, 1, [Q])), cm(questions.comment("#7", 7, 2, [Q]))
         self.assertEqual(questions.answers([c1, cm("1: a"), c2], 7, 1, TRUSTED, MARKER), ["1: a"])
 
+    def test_one_line_choices_are_parsed(self):
+        q2 = {**Q, "question": "Where?", "options": ["cli", "lib", "both"]}
+        for reply in ("1B 2C", "1b, 2c", "1: b 2: C", "1) B; 2 - c, and keep docs"):
+            self.assertEqual(questions.choices([Q, q2], reply), {1: 1, 2: 2}, reply)
+        self.assertEqual(questions.choices([Q, q2], "no idea, use the old API"), {})
+        for prose in ("use 2 a day", "step 1: a rewrite", "keep docs, 1B"):
+            self.assertEqual(questions.choices([Q, q2], prose), {}, prose)
+        self.assertEqual(questions.choices([Q, q2], "1D 3A"), {})  # out of range
+
+    def test_qa_expands_choices_and_keeps_the_text(self):
+        text = questions.qa([Q], ["1b, and drop the docs"])
+        self.assertIn("1. Keep the old API? -> B) no, remove", text)
+        self.assertTrue(text.endswith("## The human's answer\n1b, and drop the docs"))
+
+    def test_qa_free_text_has_no_choices(self):
+        self.assertNotIn("Chosen", questions.qa([Q], ["remove it"]))
+
+    def test_overdue_only_when_set_and_past(self):
+        asked = {"ts": 1000}
+        self.assertFalse(questions.overdue(asked, None, 10**9))
+        self.assertFalse(questions.overdue(asked, 2, 1000 + 7199))
+        self.assertTrue(questions.overdue(asked, 2, 1000 + 7200))
+
+    def test_default_round_takes_the_recommended_options(self):
+        q2 = {**Q, "options": ["cli", "lib", "both"], "recommended": "C"}
+        asked = {"ts": 0, "items": [Q, q2]}
+        self.assertEqual(questions.default_round(asked, 1, 3600), {"hours": 1, "reply": "1A 2C"})
+        self.assertIsNone(questions.default_round(asked, 1, 3599))
+        self.assertIsNone(questions.default_round(asked, None, 10**9))
+
+    def test_no_default_unless_every_question_has_a_recommendation(self):
+        vague = {**Q, "recommended": "whatever fits"}
+        self.assertIsNone(questions.default_round({"ts": 0, "items": [Q, vague]}, 1, 3600))
+
+    def test_unresolved_recommendation_is_shown_as_text(self):
+        text = questions.comment("#7", 7, 1, [{**Q, "recommended": "whatever fits"}])
+        self.assertIn("Recommended: whatever fits (callers)", text)
+        self.assertNotIn("(recommended", text)
+        self.assertNotIn("e.g. `1A`", text)
+
+    def test_qa_labels_a_default_as_not_the_humans(self):
+        text = questions.qa([Q], ["1A"], defaulted={"hours": 2, "reply": "1A"})
+        self.assertIn("1. Keep the old API? -> A) yes, deprecate", text)
+        self.assertIn("## No answer after 2h: the recommended options were taken", text)
+        self.assertNotIn("The human's answer", text)
+
     def test_qa(self):
         text = questions.qa([Q], ["1: b"])
-        self.assertIn("1. Keep the old API? Options: a) yes, deprecate; b) no, remove", text)
+        self.assertIn("1. Keep the old API? Options: A) yes, deprecate; B) no, remove", text)
         self.assertTrue(text.endswith("## The human's answer\n1: b"))
 
 
@@ -150,7 +196,7 @@ class Flow(unittest.TestCase):
         self.assertIn(questions.marker(7, 1), self.tr.comments[0]["body"])
         self.assertEqual(self.tr.labels[-1], ("wip", "needs_human"))
         self.assertIs(self.calls[0]["schema"], IMPL_Q_SCHEMA)
-        self.assertIn("return `questions`", self.calls[0]["text"])
+        self.assertIn("return all open decisions at once in `questions`", self.calls[0]["text"])
 
     def test_unanswered_run_waits_without_llm(self):
         lp = self.loop()
@@ -210,6 +256,28 @@ class Flow(unittest.TestCase):
         lp.do_ticket(self.issue())
         self.tr.comments.append(cm("1: b"))
         Run(self.cfg, 9).set(key="#9", status="pr_open", pr="u")
+        lp.answered()
+        self.assertEqual(self.shipped, [])
+
+    def test_no_answer_after_the_hours_takes_the_recommended_options(self):
+        self.cfg["loop"]["questions"]["default_after_hours"] = 1
+        lp = self.loop()
+        lp.do_ticket(self.issue())
+        st = Run(self.cfg, 7)
+        st.set(questions=[{**st["questions"][0], "ts": st["questions"][0]["ts"] - 3600}])
+        lp.answered()
+        self.assertIn("1. Keep the old API? -> A) yes, deprecate", self.calls[-1]["text"])
+        self.assertEqual(self.shipped, [7])
+        self.assertEqual(Run(self.cfg, 7)["questions"][0]["defaulted"], {"hours": 1, "reply": "1A"})
+        self.cfg["loop"]["questions"]["default_after_hours"] = 5  # the PR tells what happened, not today's config
+        self.assertIn("No answer on issue #7 after 1h: took the recommended options 1A", lp._pr_body(self.issue(), {"summary": "s", "pr_sections": []},
+                                                                    Run(self.cfg, 7), None))
+
+    def test_unset_hours_keep_waiting(self):
+        lp = self.loop()
+        lp.do_ticket(self.issue())
+        st = Run(self.cfg, 7)
+        st.set(questions=[{**st["questions"][0], "ts": 0}])
         lp.answered()
         self.assertEqual(self.shipped, [])
 
