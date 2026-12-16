@@ -1272,12 +1272,24 @@ class Loop:
                 questions=(run["questions"] or []) + [_stamped({"round": rnd, "items": items, "answers": None, "url": url})])
         log(f"{issue['key']}: {len(items)} question(s) posted on issue #{n} (round {rnd}); "
             "the ticket waits for your answer, the loop goes on")
+        if q.get("default_after_hours") and not questions.default_reply(items):
+            log(f"{issue['key']}: no default after {q['default_after_hours']}h for round {rnd}: "
+                "not every question has a recommended option, so it waits for your answer")
         return True
 
     def _answers(self, run):
-        """Trusted replies to the last questions comment, [] while unanswered."""
-        return questions.answers(self.tr.issue_comments(run["number"]), run["number"], run["question_rounds"],
-                                 self.cfg["pr"]["trusted_associations"], followup.MARKER)
+        """Trusted replies to the last questions comment, [] while unanswered. With loop.questions.default_after_hours
+        and no reply by then, the recommended options (the round is marked `defaulted`)."""
+        got = questions.answers(self.tr.issue_comments(run["number"]), run["number"], run["question_rounds"],
+                                self.cfg["pr"]["trusted_associations"], followup.MARKER)
+        asked = (run["questions"] or [{}])[-1]
+        default = None if got else questions.default_round(asked, self.cfg["loop"]["questions"].get("default_after_hours"),
+                                                           time.time())
+        if not default:
+            return got
+        log(f"{run['key']}: {questions.default_note(run['number'], default)} (round {asked.get('round')})")
+        run.set(questions=run["questions"][:-1] + [{**asked, "defaulted": default}])
+        return [default["reply"]]
 
     def _resume_answered(self, run, ws, issue, impl_prompt, replies):
         """Continue the implement session with the answers (a fresh session with them if the resume fails)."""
@@ -1286,7 +1298,7 @@ class Loop:
         asked[-1] = {**asked[-1], "answers": replies, "answered_ts": int(time.time())}
         run.set(questions=asked)
         self.tr.set_status(n, "needs_human", "wip")
-        text = questions.qa(asked[-1]["items"], replies)
+        text = questions.qa(asked[-1]["items"], replies, defaulted=asked[-1].get("defaulted"))
         log(f"{issue['key']}: answer found on issue #{n}; continuing the implement session")
         more = ("If a new blocking question comes up, you may ask again in `questions`; otherwise leave it empty."
                 if rnd < q["max_rounds"] else
@@ -1515,8 +1527,11 @@ class Loop:
                     f"- `{report.finding_at(f)}`: {f['issue']}" + (f" (unproven {f['unproven']}: {report.UNPROVEN})" if f.get("unproven") else "")
                     for f in minor]
             parts.append("")
-        if impl.get("concerns"):
-            parts += ["## Concerns", "", *[f"- {x}" for x in impl["concerns"]], ""]
+        concerns = [*(impl.get("concerns") or []),
+                    *(f"{questions.default_note(issue['number'], q['defaulted'])} (round {q.get('round')})"
+                      for q in run["questions"] or [] if q.get("defaulted"))]
+        if concerns:
+            parts += ["## Concerns", "", *[f"- {x}" for x in concerns], ""]
         if failure:
             parts += ["## Needs a human", "", failure["reason"], "", failure.get("details", ""), ""]
         return "\n".join(parts).rstrip() + "\n"

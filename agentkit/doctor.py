@@ -181,8 +181,11 @@ def check_loop_modes(ctx):
         res.append(result("parallel", True))
     q = lp["questions"]
     rounds_ok = isinstance(q.get("max_rounds"), int) and not isinstance(q.get("max_rounds"), bool) and q["max_rounds"] >= 1
-    res.append(result("questions", isinstance(q.get("enabled"), bool) and rounds_ok,
-                      f"loop.questions needs enabled true/false and max_rounds >= 1 (got {q!r})"))
+    h = q.get("default_after_hours")
+    hours_ok = h is None or (isinstance(h, (int, float)) and not isinstance(h, bool) and h > 0)
+    res.append(result("questions", isinstance(q.get("enabled"), bool) and rounds_ok and hours_ok,
+                      "loop.questions needs enabled true/false, max_rounds >= 1 and default_after_hours null or > 0 "
+                      f"(got {q!r})"))
     sc = lp.get("scope")
     try:
         if sc is not None:
