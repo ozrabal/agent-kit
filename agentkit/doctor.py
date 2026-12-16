@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, trust
+from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, tracker, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -81,6 +81,30 @@ def check_base_branch(ctx):
     r = ctx.run(["git", "ls-remote", "--heads", remote, base], cwd=ctx.cfg["_root"], check=False)
     ok = r.returncode == 0 and bool((r.stdout or "").strip())
     return [result("base branch", ok, f"{remote}/{base} not found; set branch.base / branch.remote in .agent/config.json")]
+
+
+def check_branch_protection(ctx):
+    """What guards merges into branch.base; merge.policy auto refuses a base without required checks."""
+    if ctx.cfg["tracker"]["type"] != "github":
+        return []
+    base, mg = ctx.cfg["branch"]["base"], ctx.cfg["merge"]
+    try:
+        p = tracker.GitHub(ctx.cfg, run=ctx.run).base_protection(base)
+    except (RuntimeError, OSError) as e:  # gh missing or failing: a warning, not a crash
+        return [warning("branch protection", f"cannot read the protection of {base}: {str(e)[:200]}")]
+    if p["required_checks"]:
+        reviews = f", {plural(p['required_reviews'], 'required review')}" if p["required_reviews"] else ""
+        return [info("branch protection", f"{base}: required checks {', '.join(p['required_checks'])}{reviews}")]
+    refuses = mg["policy"] == "auto" and not mg["allow_unprotected"]
+    if not p["readable"]:
+        return [warning("branch protection", p["warning"] + ("; auto-merge refuses until it can see required checks "
+                                                             "(or merge.allow_unprotected: true)" if refuses else ""))]
+    note = f"{base}: no required checks" + (f" ({p['note']})" if p["note"] else "")
+    if refuses:
+        return [warning("branch protection", f"{note}: merge.policy auto will not merge; add required status checks "
+                                             "to the base branch or set merge.allow_unprotected: true")]
+    override = " (merge.allow_unprotected: auto-merge goes ahead)" if mg["policy"] == "auto" else ""
+    return [info("branch protection", note + override)]
 
 
 def check_gates(ctx):
@@ -419,7 +443,7 @@ def check_needs_you(ctx):
                                  + "; `agent-kit status` has the links")]
 
 
-CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch,
+CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch, check_branch_protection,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_review_patterns, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]

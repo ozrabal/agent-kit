@@ -50,6 +50,15 @@ def merge_decision(pr, ci_action, checks, require_checks):
     return {"action": "merge", "reason": "CI green, nothing new"}
 
 
+def unprotected_reason(protection):
+    """Why merge.policy "auto" must not merge into a base with this protection (tracker base_protection()),
+    or "" when required checks guard it. Fixed reasons, so a wait row is logged once."""
+    if protection["required_checks"]:
+        return ""
+    why = "base has no required checks" if protection["readable"] else "cannot read the base protection"
+    return f"{why} (merge.allow_unprotected)"
+
+
 def where(x):
     """"todo/store.py:7" for an inline comment, "PR review" or "PR conversation" for the others."""
     if x["kind"] == "inline":

@@ -27,7 +27,7 @@ python3 -m unittest discover -s tests
 ```sh
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
-agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch, gates, KB, inbox, allow_bash
+agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch (and its protection), gates, KB, inbox, allow_bash
 agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys); reads only
 agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
@@ -462,7 +462,13 @@ merge GitHub refuses (branch protection, missing approval) is recorded and retri
 Draft PRs from failed runs are never merged. Every decision is in `state.json` (`merges`: `merged`,
 `wait` once per new reason, `error`, `conflict`) and the run log (`auto-merge: ...`); `doctor` checks the
 policy and method and warns when `require_checks` is off. Branch protection with required checks on the
-base branch is still the safety net: `gh pr merge` respects it.
+base branch is the safety net (`gh pr merge` respects it), so auto-merge checks that it exists first: it reads
+the rulesets and classic protection of `branch.base` (`gh api`) and refuses to merge (a `wait` row, `base has
+no required checks`) when no required status check is set, or when it cannot read the protection (classic
+protection needs admin access; that is a warning, not a crash). A private repository on a plan without
+branch protection counts as unprotected. `merge.allow_unprotected: true` (default `false`) merges anyway.
+`doctor` (`branch protection`) shows the required checks and reviews of the base and warns when
+`merge.policy` is `auto` and there are none.
 
 Handled comment ids (`handled_comments`) and CI SHAs (`handled_ci`) live in `state.json`, so a restart
 never handles one twice. `agent-kit address <n>` on a `needs_human` run is your override: it resets
@@ -660,7 +666,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 ## Config (`.agent/config.json`)
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
-`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `max_open_prs`, `poll_seconds`),
+`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 

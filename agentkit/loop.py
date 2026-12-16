@@ -1587,6 +1587,12 @@ class Loop:
         c = self.cfg
         md = followup.merge_decision(self.tr.pr_merge_info(run["pr"]), dec["action"], ci["checks"],
                                      c["merge"]["require_checks"])
+        if md["action"] == "merge" and not c["merge"]["allow_unprotected"]:  # read only when it would merge
+            p = self.tr.base_protection(c["branch"]["base"])
+            if followup.unprotected_reason(p):
+                md = {"action": "wait", "reason": followup.unprotected_reason(p)}
+                if p["warning"]:
+                    log(f"{run['key']}: auto-merge: {p['warning']}")
         row = {"ts": int(time.time()), "sha": ci["sha"], "action": md["action"], "reason": md["reason"]}
         if md["action"] == "conflict":
             self._merge_row(run, row)

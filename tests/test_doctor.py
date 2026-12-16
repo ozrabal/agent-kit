@@ -67,6 +67,35 @@ class Doctor(unittest.TestCase):
         self.assertIn("install", res["claude"]["hint"].lower())
         self.assertTrue(res["git"]["ok"])
 
+    RULES = "gh api --paginate --slurp repos/{owner}/{repo}/rules/branches/main"
+    CLASSIC = "gh api repos/{owner}/{repo}/branches/main/protection"
+    NOT_FOUND = json.dumps({"message": "Branch not protected", "status": "404"})
+
+    def test_branch_protection_reports_required_checks(self):
+        rules = json.dumps([[{"type": "required_status_checks",
+                              "parameters": {"required_status_checks": [{"context": "test"}]}}]])
+        res = self.results(config(self.root, {}), FakeRun({**HEALTHY, self.RULES: (0, rules),
+                                                           self.CLASSIC: (1, self.NOT_FOUND)}))
+        self.assertTrue(res["branch protection"]["ok"])
+        self.assertFalse(res["branch protection"]["warn"])
+        self.assertIn("test", res["branch protection"]["hint"])
+
+    def test_unprotected_base_warns_only_with_auto_merge(self):
+        run = FakeRun({**HEALTHY, self.RULES: (0, "[]"), self.CLASSIC: (1, self.NOT_FOUND)})
+        self.assertFalse(self.results(config(self.root, {}), run)["branch protection"]["warn"])
+        cfg = config(self.root, {})
+        cfg["merge"]["policy"] = "auto"
+        r = self.results(cfg, run)["branch protection"]
+        self.assertTrue(r["ok"] and r["warn"])
+        self.assertIn("allow_unprotected", r["hint"])
+
+    def test_unreadable_protection_warns(self):
+        denied = json.dumps({"message": "Must have admin rights to Repository.", "status": "403"})
+        run = FakeRun({**HEALTHY, self.RULES: (0, "[]"), self.CLASSIC: (1, denied)})
+        r = self.results(config(self.root, {}), run)["branch protection"]
+        self.assertTrue(r["ok"] and r["warn"])
+        self.assertIn("admin rights", r["hint"])
+
     def test_gh_not_logged_in(self):
         res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "gh auth status": (1, "")}))
         self.assertFalse(res["gh auth"]["ok"])
