@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentkit.followup import MARKER, ci_decision, merge_decision, new_comments, status_note  # noqa: E402
+from agentkit.followup import MARKER, ci_decision, merge_decision, new_comments, status_note, unprotected_reason  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.llm import LLMError  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
@@ -108,6 +108,13 @@ class MergeDecision(unittest.TestCase):
     def test_conflict(self):
         self.assertEqual(self.act({**self.OK, "mergeable": "CONFLICTING"}), "conflict")
 
+    def test_unprotected_or_unreadable_base_gives_a_fixed_reason(self):
+        self.assertEqual(unprotected_reason({"readable": True, "required_checks": []}),
+                         "base has no required checks (merge.allow_unprotected)")
+        self.assertEqual(unprotected_reason({"readable": False, "required_checks": [], "warning": "gh exit 1: 502"}),
+                         "cannot read the base protection (merge.allow_unprotected)")
+        self.assertEqual(unprotected_reason({"readable": True, "required_checks": ["test"]}), "")
+
 
 class StatusNote(unittest.TestCase):
     LIMITS = {"max_ci_rounds": 2, "max_comment_rounds": 2}
@@ -167,6 +174,11 @@ class FakeTracker:
 
     def pr_merge_info(self, pr):
         return self.merge_info
+
+    protection = {"readable": True, "required_checks": ["test"], "required_reviews": 0, "warning": "", "note": ""}
+
+    def base_protection(self, base):
+        return self.protection
 
     def merge_pr(self, pr, method, sha):
         if self.merge_error:
@@ -354,6 +366,24 @@ class Follow(unittest.TestCase):
         self.tr.merge_error = None
         run = self.address(cfg)
         self.assertEqual(run["merges"][-1]["action"], "merged")
+
+    def test_auto_policy_refuses_an_unprotected_base_unless_allowed(self):
+        self.tr.checks = self.GREEN
+        self.tr.protection = {**FakeTracker.protection, "required_checks": []}
+        self.start()
+        run = self.address(self.cfg(merge={"policy": "auto"}))
+        self.assertEqual(run["merges"][-1]["action"], "wait")
+        self.assertIn("no required checks", run["merges"][-1]["reason"])
+        self.assertEqual(self.tr.posted, [])
+        run = self.address(self.cfg(merge={"policy": "auto", "allow_unprotected": True}))
+        self.assertEqual(run["merges"][-1]["action"], "merged")
+
+    def test_auto_policy_conflict_on_an_unprotected_base_still_needs_a_human(self):
+        self.tr.checks = self.GREEN
+        self.tr.merge_info = {**FakeTracker.merge_info, "mergeable": "CONFLICTING"}
+        self.tr.protection = {**FakeTracker.protection, "required_checks": []}
+        self.start()
+        self.assertEqual(self.address(self.cfg(merge={"policy": "auto"}))["status"], "needs_human")
 
     def test_auto_policy_conflict_needs_a_human(self):
         self.tr.checks = self.GREEN

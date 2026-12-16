@@ -241,6 +241,49 @@ class GitHub:
         """Merge now with --merge|--squash|--rebase, only if the head is still sha (a push in between fails it)."""
         self._gh("pr", "merge", str(pr_number(pr)), f"--{method}", "--match-head-commit", sha)
 
+    def base_protection(self, base):
+        """What guards merges into base, for merge.policy "auto" and doctor: {readable, required_checks (names),
+        required_reviews, warning, note}. Rulesets and classic protection both count. readable False (with a
+        warning) when gh may not read them and nothing found requires checks. A plan without protection
+        (private repo on a free plan) is readable and unprotected, with a note."""
+        rules, w1, n1 = self._protection_read(f"rules/branches/{quote(base)}", "rulesets", base, paged=True)
+        classic, w2, n2 = self._protection_read(f"branches/{quote(base)}/protection", "protection", base)
+        checks, reviews = [], 0
+        for rule in rules if isinstance(rules, list) else []:
+            par = rule.get("parameters") or {}
+            if rule.get("type") == "required_status_checks":
+                checks += [c.get("context") for c in par.get("required_status_checks") or []]
+            elif rule.get("type") == "pull_request":
+                reviews = max(reviews, par.get("required_approving_review_count") or 0)
+        classic = classic if isinstance(classic, dict) else {}
+        checks += (classic.get("required_status_checks") or {}).get("contexts") or []
+        reviews = max(reviews, (classic.get("required_pull_request_reviews") or {})
+                      .get("required_approving_review_count") or 0)
+        checks = sorted({c for c in checks if c})
+        warning = "" if checks else "; ".join(w for w in (w1, w2) if w)
+        return {"readable": not warning, "required_checks": checks, "required_reviews": reviews,
+                "warning": warning, "note": n1 or n2}
+
+    def _protection_read(self, endpoint, what, base, paged=False):
+        """(parsed answer or None, warning, note) of one protection endpoint. 404: nothing set (no rulesets
+        match, or the branch is not protected). "Upgrade to GitHub ...": the plan has no protection."""
+        pages = ("--paginate", "--slurp") if paged else ()
+        r = self._gh("api", *pages, f"repos/{{owner}}/{{repo}}/{endpoint}", check=False)
+        if not r.returncode:
+            try:
+                ans = json.loads(r.stdout or "null")
+            except ValueError:
+                return None, f"cannot read the {what} of {base}: gh gave no JSON", ""
+            if paged and isinstance(ans, list):  # --slurp: one list per page
+                ans = [x for page in ans for x in (page if isinstance(page, list) else [])]
+            return ans, "", ""
+        msg = _gh_message(r)
+        if "Upgrade to GitHub" in msg:
+            return None, "", "the repository's plan has no branch protection"
+        if str(_json(r.stdout).get("status")) == "404" or "(HTTP 404)" in (r.stderr or ""):  # --paginate: stderr only
+            return None, "", ""
+        return None, f"cannot read the {what} of {base} (gh exit {r.returncode}: {msg})", ""
+
     # --- PR follow-up: review comments and CI --------------------------------
     def _pages(self, endpoint):
         pages = json.loads(self._gh("api", "--paginate", "--slurp", endpoint).stdout or "[]")
@@ -317,3 +360,15 @@ def default_branch(cwd):
         return ref.rsplit("/", 1)[-1]
     except RuntimeError:
         return "main"
+
+
+def _json(text):
+    try:
+        ans = json.loads(text or "null")
+    except ValueError:
+        return {}
+    return ans if isinstance(ans, dict) else {}
+
+
+def _gh_message(r):
+    return (_json(r.stdout).get("message") or (r.stderr or r.stdout or "").strip())[:200]

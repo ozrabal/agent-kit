@@ -28,6 +28,20 @@ THREADS = [threads({"isResolved": False, "comments": {"nodes": [{"databaseId": 1
            threads({"isResolved": True, "comments": {"nodes": [{"databaseId": 12}]}})]
 
 
+class FakeGhStderr:
+    """gh --paginate: a failed call prints its error on stderr only."""
+
+    def __init__(self, answers):
+        self.answers = answers
+
+    def __call__(self, cmd, cwd=None, check=True, **kw):
+        line = " ".join(cmd)
+        for key, (code, stderr) in self.answers.items():
+            if key in line:
+                return SimpleNamespace(returncode=code, stdout="", stderr=stderr)
+        raise AssertionError(f"unexpected command: {line}")
+
+
 class FakeGh:
     """Answers gh commands from a table keyed by a substring of the joined command."""
 
@@ -199,6 +213,63 @@ class OpenPrFiles(unittest.TestCase):
         t.issues(refresh=True)
         t.open_pr_files()
         self.assertEqual(sum("pr list" in " ".join(c) for c in fake.calls), 2)
+
+
+RULES = [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+         {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "check"}]}}]
+NOT_FOUND = json.dumps({"message": "Branch not protected", "status": "404"})
+
+
+class BaseProtection(unittest.TestCase):
+    def test_rulesets_give_required_checks_and_reviews(self):
+        t, _ = gh({"rules/branches/main": (0, json.dumps([RULES])), "branches/main/protection": (1, NOT_FOUND)})
+        p = t.base_protection("main")
+        self.assertEqual((p["readable"], p["required_checks"], p["required_reviews"]), (True, ["check"], 1))
+    def test_classic_protection_counts(self):
+        classic = {"required_status_checks": {"contexts": ["ci", "check"]},
+                   "required_pull_request_reviews": {"required_approving_review_count": 2}}
+        t, _ = gh({"rules/branches/main": (0, "[]"), "branches/main/protection": (0, json.dumps(classic))})
+        p = t.base_protection("main")
+        self.assertEqual((p["readable"], p["required_checks"], p["required_reviews"]), (True, ["check", "ci"], 2))
+
+    def test_unprotected_base_is_readable_with_no_checks(self):
+        t, _ = gh({"rules/branches/main": (0, "[]"), "branches/main/protection": (1, NOT_FOUND)})
+        self.assertEqual(t.base_protection("main"),
+                         {"readable": True, "required_checks": [], "required_reviews": 0, "warning": "", "note": ""})
+
+    def test_no_permission_is_a_warning_not_a_crash(self):
+        denied = json.dumps({"message": "Must have admin rights to Repository.", "status": "403"})
+        t, _ = gh({"rules/branches/main": (0, "[]"), "branches/main/protection": (1, denied)})
+        p = t.base_protection("main")
+        self.assertFalse(p["readable"])
+        self.assertIn("admin rights", p["warning"])
+
+    def test_output_that_is_not_json_is_a_warning(self):
+        t, _ = gh({"rules/branches/main": (0, "<html>"), "branches/main/protection": (1, NOT_FOUND)})
+        p = t.base_protection("main")
+        self.assertFalse(p["readable"])
+        self.assertIn("no JSON", p["warning"])
+
+    def test_paginated_errors_on_stderr_are_recognised(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["_root"] = "."
+        upgrade = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+        t = GitHub(cfg, run=FakeGhStderr({"rules/branches/main": (1, upgrade),
+                                          "branches/main/protection": (1, "gh: Branch not protected (HTTP 404)")}))
+        p = t.base_protection("main")
+        self.assertEqual((p["readable"], p["warning"]), (True, ""))
+        self.assertIn("plan", p["note"])
+
+    def test_no_matching_ruleset_404_is_not_a_warning(self):
+        t, _ = gh({"rules/branches/main": (1, NOT_FOUND), "branches/main/protection": (1, NOT_FOUND)})
+        self.assertTrue(t.base_protection("main")["readable"])
+    def test_plan_without_protection_means_unprotected(self):
+        upgrade = json.dumps({"message": "Upgrade to GitHub Pro or make this repository public to enable this feature.",
+                              "status": "403"})
+        t, _ = gh({"rules/branches/main": (1, upgrade), "branches/main/protection": (1, upgrade)})
+        p = t.base_protection("main")
+        self.assertEqual((p["readable"], p["required_checks"]), (True, []))
+        self.assertIn("plan", p["note"])
 
 
 if __name__ == "__main__":

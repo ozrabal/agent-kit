@@ -58,7 +58,9 @@ DEFAULTS = {
     },
     # policy "pause": a human merges; "auto": a follow-up poll (run --wait, address) merges a PR once CI is green,
     # nothing is new or pending and no review asks for changes (gh pr merge --<method>; no LLM call)
-    "merge": {"policy": "pause", "method": "squash", "require_checks": True, "max_open_prs": 1, "poll_seconds": 120},
+    # allow_unprotected: auto-merge even when branch.base has no required checks (or they cannot be read)
+    "merge": {"policy": "pause", "method": "squash", "require_checks": True, "allow_unprotected": False,
+              "max_open_prs": 1, "poll_seconds": 120},
     "loop": {
         # before implement: "off" | "check" (script check, skip failing tickets) | "auto" (+ one lean LLM proposal)
         "refine": "check",
