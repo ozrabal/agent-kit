@@ -12,6 +12,8 @@ and summarize. Read `README.md` for the flow.
 - Nothing project-specific in the kit. Project differences go in `.agent/config.json`, with
   defaults in `agentkit/config.py`.
 - Keep token use visible: a change that adds an LLM call or grows a prompt must say why in the PR.
+  `tests/test_prompt_sizes.py` caps the bytes of every `prompts/*.md` and `skills/agent-kit/SKILL.md`
+  in one `CAPS` table: a new prompt needs a cap, and raising one is a one-line diff to justify in the PR.
 
 ## Layout
 
