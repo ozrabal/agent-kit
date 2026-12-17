@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import checks, inbox, kbhome, spend, stages
+from . import checks, inbox, kbhome, perspectives, spend, stages
 from .followup import poll_text
 from .llm import step_kind
 from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
@@ -14,14 +14,15 @@ TOKENS = ("in", "cache_r", "out")
 HOOKS = ("hook_calls", "edit_blocks", "stop_blocks", "guard_blocks", "gates_blocks", "repeat_blocks", "hook_errors")  # gates: in-session `agent-kit gates`
 REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "review_in", "review_cache_r",
            "review_unproven",  # unproven: blocking findings downgraded for lack of file:line or evidence (loop.prove)
-           "verify_confirmed", "verify_refuted", "verify_usd")  # the verifier of blocking findings (loop._verify)
+           "verify_confirmed", "verify_refuted", "verify_usd",  # the verifier of blocking findings (loop._verify)
+           "perspective_calls", "perspective_usd")  # specialist reviews (review.perspectives), step review-<name>
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 CHECKS = ("checks", "checks_failed")  # ticket `Check:` commands in the last round; not proven (or refused)
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
-MONEY = ("usd", "review_usd", "verify_usd", "triage_usd", "refine_usd")  # shown with two decimals
+MONEY = ("usd", "review_usd", "verify_usd", "perspective_usd", "triage_usd", "refine_usd")  # shown with two decimals
 METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE, *CHECKS,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
@@ -103,7 +104,14 @@ def review_counts(state, calls):
             "review_in": sum(c.get("in") or 0 for c in rv), "review_cache_r": sum(c.get("cache_r") or 0 for c in rv),
             "review_unproven": sum(unproven(r.get("findings")) for r in state.get("reviews") or []),
             "verify_confirmed": verdicts[CONFIRMED], "verify_refuted": verdicts[REFUTED],
-            "verify_usd": round(sum(c.get("usd") or 0 for c in calls if step_kind(c) == "verify"), 4)}
+            "verify_usd": round(sum(c.get("usd") or 0 for c in calls if step_kind(c) == "verify"), 4),
+            **_perspective_counts(calls)}
+
+
+def _perspective_counts(calls):
+    by = perspectives.costs(calls)
+    return {"perspective_calls": sum(1 for c in calls if perspectives.is_call(c)),
+            "perspective_usd": round(sum(by.values()), 4), "perspectives": by}
 
 
 def follow_counts(state, calls):
@@ -185,7 +193,8 @@ def collect(runs_dir, since=None):
         row = {
             "ticket": int(d.name), "key": state.get("key") or f"#{d.name}", "title": state.get("title") or "",
             "status": state.get("status") or "-", "usd": round(sum(c.get("usd") or 0 for c in calls), 4),
-            "calls": len(calls), "fix_rounds": steps.count("fix-gates"), "review_rounds": steps.count("review"),
+            "calls": len(calls), "fix_rounds": steps.count("fix-gates"), "review_rounds": steps.count("review") + sum(
+                1 for rv in state.get("reviews") or [] if rv.get("perspectives")),  # a perspective round: no "review" call
             "gates": _gates(state), "tdd": (state.get("tdd") or {}).get("status") or "-",
             "escalated": len(state.get("escalations") or []), "capped": 1 if state.get("cap") else 0,
             "injection": len(state.get("injection") or []),  # reports of external text that tried to instruct a model
@@ -200,14 +209,18 @@ def collect(runs_dir, since=None):
         row.update({t: sum(c.get(t) or 0 for c in calls) for t in TOKENS})
         rows.append(row)
     total = {k: round(sum(r.get(k) or 0 for r in rows), 4) for k in METRICS}
-    return {"rows": rows, "total": total}
+    by = {}
+    for r in rows:
+        for name, usd in r["perspectives"].items():
+            by[name] = round(by.get(name, 0) + usd, 4)
+    return {"rows": rows, "total": total, "perspectives": by}
 
 
 COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "capped"), ("calls", "calls"), ("fix", "fix_rounds"),
            ("review", "review_rounds"), ("escal", "escalated"), ("inject", "injection"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
            ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("vf_conf", "verify_confirmed"),
-           ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
+           ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("rv_p", "perspective_calls"), ("rv_p_usd", "perspective_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
@@ -348,7 +361,12 @@ def run_lines(state, labels=None):
                else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
                     f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
     return lines + stale_lines(state) + (["## follow-up", *follow] if follow else []) + refine_lines(state) \
-        + parallel_lines(state) + lessons_lines(state) + (["## stages", *stages.lines(state["stages"])] if state.get("stages") else [])
+        + parallel_lines(state) + lessons_lines(state) + _perspective_lines(state) + (["## stages", *stages.lines(state["stages"])] if state.get("stages") else [])
+
+
+def _perspective_lines(state):
+    rows = perspectives.log_lines(state.get("reviews"))
+    return ["## perspectives", *rows] if rows else []
 
 
 def lessons_lines(state):
@@ -443,4 +461,6 @@ def render(rep):
         return [f"{row[k]:.2f}" if k in MONEY else str(row.get(k, "")) for _, k in COLUMNS]
     table = [[h for h, _ in COLUMNS], *map(cells, rep["rows"]), cells({**rep["total"], "key": "total"})]
     widths = [max(len(r[i]) for r in table) for i in range(len(COLUMNS))]
-    return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in table)
+    text = "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in table)
+    by = rep.get("perspectives")
+    return text + ("\nperspectives: " + ", ".join(f"{k} ${v:.2f}" for k, v in by.items()) if by else "")

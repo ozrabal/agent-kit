@@ -723,6 +723,20 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
   judge. A few lines per match, nothing without one. Matches are logged (`risky patterns: ...`), stored on
   the review (`risky` in `state.json` `reviews`), listed by `agent-kit log <n>` (`## review plan`:
   `risky: eval `a.py:3``) and in the PR (`Automated review`: "Risky patterns checked").
+- Specialist perspectives (`review.perspectives`, `perspectives.py`): a list of `{name, paths, prompt,
+  model}`. When a changed file matches a perspective's `paths`, the review is full (even under `skip_under_lines`;
+  never for docs-only changes) and the matching perspectives run in place of the general review: one lean
+  call each (step `review-<name>`, its `model`, null = `models.review`, `budget_usd.review`), with its focus
+  text in the system prompt (`prompt`: a kit name, `prompts/perspective-<name>.md`, or a repo `.md` path).
+  Defaults: `security` (`**/auth/**`, `.github/workflows/**`, ...), `database` (`**/migrations/**`,
+  `*.sql`, ...), `infra` (`*.tf`, `**/Dockerfile`, ...); `[]` turns them off. Findings use the same
+  schema, are tagged with the perspective and pass through `prove` and the verifier; each perspective
+  keeps every blocking finding and at most 15 others (the rest are counted as dropped). A criterion is
+  met only when every perspective says so. A perspective whose call fails or whose answer lacks the
+  schema is "not covered" (logged, `reviews[].not_covered`, PR `Automated review`: "Not covered"); when
+  none answers, the general review runs. A diff that matches no perspective gets the normal review only.
+  `agent-kit log <n>` lists them under `## perspectives`, `report` shows `rv_p` (calls) and `rv_p_usd`
+  plus a `perspectives:` line with the cost of each, and `doctor` checks the entries.
 - Prompts put stable text first: the review's instructions are its system prompt
   (`prompts/review-system.md`, the same for every ticket), so repeated reviews can read it from the
   prompt cache; the user message holds only conventions/rules, ticket, diff stat and diff. The
@@ -910,7 +924,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 - `review.*` decides the review (see Token use): `skip_paths` (default `["*.md", "docs/**",
   "*.txt"]`), `skip_under_lines` (default `0` = never skip by size), `risky_paths` (default `[]`,
   e.g. `["**/auth/**", "**/migrations/**"]`), `patterns` (default `[]`, regexes added to the risky
-  patterns), `light_max_lines` (default `300`). Models:
+  patterns), `light_max_lines` (default `300`), `perspectives` (default: security, database, infra; see
+  "Specialist perspectives"). Models:
   `models.review` (default `opus`) and `models.review_light` (default `sonnet`); both use
   `budget_usd.review`. `verify` (default `true`) and `verify_max` (default `5`): the verifier of blocking
   findings, `models.verify` / `budget_usd.verify` (see "A verifier checks blocking findings"). Globs as for rules: `*` crosses folders, `**/x` also matches `x`, `a/**/b` also matches `a/b`.

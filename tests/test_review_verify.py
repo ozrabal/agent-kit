@@ -52,6 +52,7 @@ class Harness(Repo):
         with redirect_stderr(io.StringIO()) as err:
             ws = lp.workspace(run, issue)
             for name, text in (files or {"app.py": "x = 2\n"}).items():
+                (ws / name).parent.mkdir(parents=True, exist_ok=True)
                 (ws / name).write_text(text)
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], cwd=ws, check=True)
             subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], cwd=ws, check=True)

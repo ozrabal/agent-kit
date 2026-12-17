@@ -17,7 +17,7 @@ AC = "Do it.\n\n## Acceptance criteria\n- works\n"
 
 def cfg(**review):
     return {"models": {**DEFAULTS["models"], "review": "opus", "review_light": "sonnet"}, "refine": DEFAULTS["refine"],
-            "review": {**DEFAULTS["review"], **review}}
+            "review": {**DEFAULTS["review"], "perspectives": [], **review}}
 
 
 class ReviewPlan(unittest.TestCase):

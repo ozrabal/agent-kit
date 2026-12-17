@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, notes, protect, report, retro, riskscan, scope, spend, stages, summary, tdd, tracker, trust
+from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, notes, perspectives, protect, report, retro, riskscan, scope, spend, stages, summary, tdd, tracker, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -278,6 +278,16 @@ def check_review_patterns(ctx):
     return [warning("review.patterns", f"not valid regexes, skipped by the review: {', '.join(map(str, bad))}")]
 
 
+def check_review_perspectives(ctx):
+    """review.perspectives: the ones that run on matching paths, or what is wrong with an entry."""
+    persp = ctx.cfg["review"].get("perspectives")
+    bad = perspectives.problems(persp, ctx.cfg["_root"])
+    if bad:
+        return [warning("review.perspectives", m) for m in bad]
+    names = ", ".join(p["name"] for p in persp)
+    return [info("review.perspectives", f"on matching paths: {names}" if names else "none")]
+
+
 def check_stages(ctx):
     """loop.stages: a disabled core stage, an added stage at no named point or without run/prompt (skipped)."""
     bad = stages.config_problems(ctx.cfg["loop"]["stages"])
@@ -490,7 +500,7 @@ def check_needs_you(ctx):
 
 
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
-          check_gates, check_tdd, check_loop_modes, check_stages, check_allow_bash, check_review_patterns, check_secrets, check_trust, check_protected,
+          check_gates, check_tdd, check_loop_modes, check_stages, check_allow_bash, check_review_patterns, check_review_perspectives, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_notes, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
