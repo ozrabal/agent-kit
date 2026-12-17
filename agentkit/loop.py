@@ -10,6 +10,7 @@ between:     merge policy "pause": stop (or --wait: poll gh, no LLM) until the P
              merge policy "auto": the same polls also merge a PR once CI is green and nothing is new.
 """
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -242,7 +243,7 @@ def fix_model(cfg, rnd, last):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
+    def __init__(self, cfg, claude=llm.claude, tracker=None, forge=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
                  user_settings=None):
         self.cfg = cfg
         self.user_settings = user_settings  # the user's Claude settings (None: ~/.claude/settings.json)
@@ -258,9 +259,15 @@ class Loop:
         self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
         self.tr = tracker or make(cfg)
+        self._forge = forge
         self.base = cfg["branch"]["base"]
         self.remote = cfg["branch"]["remote"]
         self.upstream = f"{self.remote}/{self.base}"
+
+    @property
+    def forge(self):
+        """PR operations: the forge given, else the tracker's; looked up on first use."""
+        return self._forge or self.tr.forge
 
     # --- reconcile and pick ----------------------------------------------
     def reconcile(self):
@@ -319,7 +326,7 @@ class Loop:
             self._report_failure(r)
         if r["status"] not in ("pr_open", "needs_human"):
             return
-        pr = self.tr.pr_state(r["pr"]) if r["pr"] else self.tr.find_pr(r["branch"])
+        pr = self.forge.pr_state(r["pr"]) if r["pr"] else self.forge.find_pr(r["branch"])
         if not pr:
             return
         if pr["state"] == "MERGED":
@@ -354,7 +361,7 @@ class Loop:
                 row["base"] = base
                 log(f"kb publish: the index is at {row['head']}, {self.base} at {base}: `agent-kit reconcile` "
                     f"refreshes it (after a merge it sees)")
-            pr = self.tr.find_pr(branch)
+            pr = self.forge.find_pr(branch)
             if not sha:
                 row["result"] = "unchanged"
                 log(f"kb publish: the index on {self.base} is current; no PR"
@@ -367,12 +374,12 @@ class Loop:
                                  "`agent-kit kb publish` from the kit's index home. Ticket PRs never commit these "
                                  "files, so they cannot conflict on them. Generated files only.\n")
                 if pr and pr["state"] == "OPEN":
-                    self.tr.edit_pr_body(pr["number"], bf)
+                    self.forge.edit_pr_body(pr["number"], bf)
                     row.update(result="updated", pr=pr["url"])
                 else:
                     if pr and pr["state"] == "CLOSED":
                         log(f"kb publish: {pr['url']} was closed without merge; opening a new PR")
-                    row.update(result="opened", pr=self.tr.create_pr(self.base, branch, kbhome.TITLE, bf))
+                    row.update(result="opened", pr=self.forge.create_pr(self.base, branch, kbhome.TITLE, bf))
                 row.update(commit=sha, files=files)
                 log(f"kb publish: {row['result']} {row['pr']} ({len(files)} file(s) at {row['head']})")
         except (RuntimeError, OSError) as e:
@@ -557,7 +564,7 @@ class Loop:
         words = stale.named(stale.ticket_text(issue)) if words is None else words
         tracked = protect.tracked_files(self.cfg, self.root) if tracked is None else tracked
         files = stale.ticket_files(words, tracked)
-        hits = stale.overlap(files, self.tr.open_pr_files(), own_pr=pr_number(run["pr"]) if run["pr"] else None,
+        hits = stale.overlap(files, self.forge.open_pr_files(), own_pr=pr_number(run["pr"]) if run["pr"] else None,
                              own_branch=run["branch"], number=issue["number"]) if files else []
         return files, hits
 
@@ -913,6 +920,9 @@ class Loop:
         changed = out(["git", "diff", "--name-only", "--no-renames", base], cwd=ws).splitlines()
         changed += out(["git", "ls-files", "--others", "--exclude-standard"], cwd=ws).splitlines()
         changed = [f for f in changed if f not in kb.generated(self.cfg)]  # the worktree's copy, never committed
+        own = self.tr.shipped_file
+        if own in changed and run["backlog_ship"] and _sha256(Path(ws) / own) == run["backlog_ship"]:
+            changed.remove(own)  # the loop's own ship commit (_ship_item), unchanged since
         found = protect.findings(list(dict.fromkeys(changed)), self.cfg["guard"]["protected"], p["files"], p["allowed"])
         if found:
             log(f"protected-files check: FAIL ({len(found)} file(s): {', '.join(f['file'] for f in found)})")
@@ -1434,6 +1444,20 @@ class Loop:
                                       details=untrusted.wrap("findings", _findings_md(block, unmet))),
                       f"fix-review:{review_round}", review_round, c["loop"]["max_review_rounds"], "review-fix")
 
+    def _ship_item(self, run, ws, issue, failure):
+        """A tracker that keeps tickets in a repo file (Markdown) gets the item's final status committed on the
+        ticket branch, so merging the PR marks it done; its hash lets the protected-files check pass this change."""
+        f = self.tr.shipped_file
+        if not f:
+            return
+        p = Path(ws) / f
+        p.write_text(self.tr.ship_text(p.read_text() if p.exists() else "", issue["number"], failure))
+        sh(["git", "add", "--", f], cwd=ws)
+        if sh(["git", "diff", "--cached", "--quiet"], cwd=ws, check=False).returncode:
+            sh(["git", "commit", "-q", "-m", f"{self.tr.key(issue)}: {'needs a human' if failure else 'done'} in {f}"], cwd=ws)
+        run.set(backlog_ship=_sha256(p))
+        log(f"{self.tr.key(issue)}: {f} updated on the branch")
+
     def _ship(self, run, ws, issue, impl, failure):
         c, n, key = self.cfg, issue["number"], issue["key"]
         self._commit(ws, f"{key}: work in progress")
@@ -1453,17 +1477,18 @@ class Loop:
             run.set(lessons=inbox.learn(c, ws, items, environ=self.environ))
             self._commit(ws, f"{key}: update knowledge base")  # the ticket note and inbox lessons only
             log("kb: ticket note written")
+        self._ship_item(run, ws, issue, failure)
         with self._git_lock():
             sh(["git", "push", "-u", self.remote, run["branch"]], cwd=ws)
         body = self._pr_body(issue, impl, run, failure)
         bf = run.dir / "pr.md"
         write_atomic(bf, body)
-        pr = self.tr.find_pr(run["branch"])
+        pr = self.forge.find_pr(run["branch"])
         if pr and pr["state"] == "OPEN":
-            self.tr.edit_pr_body(pr["number"], bf)
+            self.forge.edit_pr_body(pr["number"], bf)
             url = pr["url"]
         else:
-            url = self.tr.create_pr(self.base, run["branch"], issue["title"], bf,
+            url = self.forge.create_pr(self.base, run["branch"], issue["title"], bf,
                                     draft=bool(failure) and c["pr"]["draft_on_fail"])
         run.set(pr=url, status="needs_human" if failure else "pr_open", failure=failure)
         if failure:  # the PR body says why ("Needs a human")
@@ -1481,7 +1506,7 @@ class Loop:
         c = self.cfg
         state = {**run.s, "number": issue["number"], "key": issue.get("key"),
                  "status": "needs_human" if failure else "pr_open", "failure": failure}
-        parts = [f"Closes #{issue['number']}", "", summary.ticket_md(state, c).rstrip(), ""]
+        parts = [self.tr.pr_ref(issue), "", summary.ticket_md(state, c).rstrip(), ""]
         secs = {s["heading"].strip().lstrip("#").strip().lower(): s["body"] for s in impl.get("pr_sections", [])}
         rows = checks.last(run["checks"])
         evidence = "\n".join(checks.evidence_lines(rows))
@@ -1548,8 +1573,8 @@ class Loop:
             return
         tmp = run.dir / "pr.next.md"
         try:  # the live body: edits made on GitHub are kept, only the section is replaced
-            write_atomic(tmp, summary.with_status(self.tr.pr_body(run["pr"]), md))
-            self.tr.edit_pr_body(run["pr"], tmp)
+            write_atomic(tmp, summary.with_status(self.forge.pr_body(run["pr"]), md))
+            self.forge.edit_pr_body(run["pr"], tmp)
             os.replace(tmp, f)
             log(f"{run['key']}: PR Status updated")
         except (RuntimeError, OSError) as e:
@@ -1561,9 +1586,9 @@ class Loop:
         """One follow-up pass over a run's open PR: new review comments, then failed CI on the head SHA.
         Every decision is a row in state.json "polls". No LLM call when nothing is new."""
         c = self.cfg
-        new = followup.new_comments(self.tr.pr_review_comments(run["pr"]), run["handled_comments"],
+        new = followup.new_comments(self.forge.pr_review_comments(run["pr"]), run["handled_comments"],
                                     c["pr"]["trusted_associations"])
-        ci = self.tr.pr_checks(run["pr"])
+        ci = self.forge.pr_checks(run["pr"])
         dec = followup.ci_decision(ci["checks"], ci["sha"], run["handled_ci"], run["ci_rounds"] or 0,
                                   c["loop"]["max_ci_rounds"])
         note = "nothing new" if not new and dec["action"] in ("none", "handled") else ""
@@ -1585,10 +1610,10 @@ class Loop:
         merged; reconcile then labels the issue done. A conflict needs a human; a failed merge is retried
         on the next poll."""
         c = self.cfg
-        md = followup.merge_decision(self.tr.pr_merge_info(run["pr"]), dec["action"], ci["checks"],
+        md = followup.merge_decision(self.forge.pr_merge_info(run["pr"]), dec["action"], ci["checks"],
                                      c["merge"]["require_checks"])
         if md["action"] == "merge" and not c["merge"]["allow_unprotected"]:  # read only when it would merge
-            p = self.tr.base_protection(c["branch"]["base"])
+            p = self.forge.base_protection(c["branch"]["base"])
             if followup.unprotected_reason(p):
                 md = {"action": "wait", "reason": followup.unprotected_reason(p)}
                 if p["warning"]:
@@ -1603,7 +1628,7 @@ class Loop:
                 self._merge_row(run, row)
             return False
         try:
-            self.tr.merge_pr(run["pr"], c["merge"]["method"], ci["sha"])
+            self.forge.merge_pr(run["pr"], c["merge"]["method"], ci["sha"])
         except RuntimeError as e:
             self._merge_row(run, {**row, "action": "error", "reason": str(e)[:300]})
             return False
@@ -1693,7 +1718,7 @@ class Loop:
         """Stop following this PR: label the issue, say why on the PR, status needs_human (polls skip it)."""
         self.tr.set_status(run["number"], None, "needs_human")
         block = summary.ticket_md({**run.s, "status": "needs_human", "needs_human": {"reason": reason}}, self.cfg)
-        url = self.tr.comment(run["pr"], f"## Needs a human\n\n{reason}\n\n{details}".rstrip()
+        url = self.forge.comment(run["pr"], f"## Needs a human\n\n{reason}\n\n{details}".rstrip()
                               + f"\n\n{block}\n{followup.MARKER}")
         run.set(status="needs_human", needs_human={"ts": int(time.time()), "reason": reason, "url": url})
         self._refresh_status(run)
@@ -1704,7 +1729,7 @@ class Loop:
         before the fix, so a restart never fixes the same failure twice."""
         rnd = (run["ci_rounds"] or 0) + 1
         run.set(ci_rounds=rnd, handled_ci=(run["handled_ci"] or []) + [ci["sha"]])
-        logs = [untrusted.wrap("ci-log", compact(self.tr.failed_log(rid)), run=rid) for rid in ci["failed_runs"]]
+        logs = [untrusted.wrap("ci-log", compact(self.forge.failed_log(rid)), run=rid) for rid in ci["failed_runs"]]
         details = "\n\n".join(logs) or untrusted.wrap("ci-log", followup.check_lines(dec["failed"]))
         names = untrusted.wrap("ci-log", ", ".join(x["name"] for x in dec["failed"]))  # job names come from the PR
         self._follow_fix(run, "ci", f"CI fails on {ci['sha'][:7]} in these checks:\n{names}\n\nTheir logs:",
@@ -1801,9 +1826,9 @@ class Loop:
 
     def _post_reply(self, run, x, draft):
         if x["kind"] == "inline":
-            self.tr.reply(run["pr"], x.get("in_reply_to") or x["id"], f"{draft}\n\n{followup.MARKER}")
+            self.forge.reply(run["pr"], x.get("in_reply_to") or x["id"], f"{draft}\n\n{followup.MARKER}")
         else:
-            self.tr.comment(run["pr"], f"{followup.quote(x['body'])}\n\n{draft}\n\n{followup.MARKER}")
+            self.forge.comment(run["pr"], f"{followup.quote(x['body'])}\n\n{draft}\n\n{followup.MARKER}")
 
     def _poll(self, run, **row):
         row = {"ts": int(time.time()), **row}
@@ -2114,3 +2139,7 @@ def _findings_md(block, unmet):
     lines += [f"- [{f['severity']}] `{report.finding_at(f)}`: "
               f"{f['issue']} -> fix: {f['fix']}" for f in block]
     return "\n".join(lines)
+
+
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).exists() else None

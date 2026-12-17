@@ -16,6 +16,7 @@ from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.llm import LLMError  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
 from test_untrusted import SENTINEL, blocks, in_block  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 TRUSTED = DEFAULTS["pr"]["trusted_associations"]
@@ -141,7 +142,7 @@ def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-class FakeTracker:
+class FakeTracker(FakeTrackerBase):
     """The tracker methods the follow-up pass uses; records what it would post."""
 
     def __init__(self):

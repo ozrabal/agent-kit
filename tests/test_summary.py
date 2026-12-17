@@ -4,11 +4,13 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import summary  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 LABELS = DEFAULTS["tracker"]["labels"]
 REPO = "https://github.com/o/r"
@@ -258,6 +260,7 @@ class WithStatus(unittest.TestCase):
 class PrBody(unittest.TestCase):
     def body(self, failure=None):
         lp = Loop.__new__(Loop)  # _pr_body needs only cfg
+        lp.tr = FakeTrackerBase()
         lp.cfg = cfg()
         return lp._pr_body({"number": 7, "key": "#7", "title": "t"}, {"summary": "s"},
                            FakeRun(gates=GREEN, reviews=[PASSED], tdd=RED), failure)

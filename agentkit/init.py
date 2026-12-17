@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from . import kb
+from . import backlog, kb
 from .config import DEFAULTS, config_path, load
 from .tracker import default_branch
 from .util import log, main_root, read_json, write_json
@@ -78,15 +78,20 @@ def detect(root):
     return {"gates": gates, "autofix": fix, "setup": setup, "env": env, "allow": allow}
 
 
-def init(force=False, claude_md=False):
+def init(force=False, claude_md=False, tracker=None):
     root = main_root()
     cfgp = config_path(root)
     if cfgp.exists() and not force:
         log(f"{cfgp} exists (use --force to regenerate)")
+        user = read_json(cfgp, {})
+        if tracker and isinstance(user, dict) and (user.get("tracker") or {}).get("type", "github") != tracker:
+            user["tracker"] = {**(user.get("tracker") or {}), "type": tracker}
+            write_json(cfgp, user)
+            log(f"{cfgp}: tracker.type set to {tracker}")
     else:
         d = detect(root)
         cfg = {
-            "tracker": DEFAULTS["tracker"],
+            "tracker": {**DEFAULTS["tracker"], "type": tracker or DEFAULTS["tracker"]["type"]},
             "branch": {**DEFAULTS["branch"], "base": default_branch(root)},
             "workspace": {"mode": "worktree", "dir": DEFAULTS["workspace"]["dir"], "setup": d["setup"], "env": d["env"]},
             "autofix": d["autofix"],
@@ -99,6 +104,11 @@ def init(force=False, claude_md=False):
         write_json(cfgp, cfg)
         log(f"wrote {cfgp}; review gates and labels, then run `agent-kit kb update`")
         print(json.dumps({k: cfg[k] for k in ("gates", "autofix", "workspace")}, indent=2))
+    bl = root / load(root)["tracker"]["file"]
+    if tracker == "markdown" and not bl.exists():
+        bl.parent.mkdir(parents=True, exist_ok=True)
+        bl.write_text(backlog.TEMPLATE)
+        log(f"wrote {bl.name}: describe tickets there, then commit and push it")
     gi = root / ".gitignore"
     lines = gi.read_text().splitlines() if gi.exists() else []
     want = [".agent/runs/", ".agent/hook-state.json", ".knowledge/index.sqlite"]

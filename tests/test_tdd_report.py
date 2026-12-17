@@ -13,6 +13,7 @@ from agentkit import doctor, report  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop  # noqa: E402
 from test_summary import FakeRun  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 RED = {"status": "red", "reason": "red on base -> green on branch", "files": ["tests/a.py", "tests/b.py"],
        "gate": "test", "secs": 1.2}
@@ -24,6 +25,7 @@ GATES = {"ok": True, "results": [{"name": "test", "ok": True}]}
 
 def pr_body(tdd):
     lp = Loop.__new__(Loop)  # _pr_body needs only cfg
+    lp.tr = FakeTrackerBase()
     lp.cfg = copy.deepcopy(DEFAULTS)
     issue = {"number": 7, "key": "#7", "title": "t"}
     return lp._pr_body(issue, {"summary": "s"}, FakeRun(gates=GATES, reviews=[], tdd=tdd), None)
@@ -43,6 +45,7 @@ class PrBody(unittest.TestCase):
 
     def test_skipped_review_failed_by_tdd(self):
         lp = Loop.__new__(Loop)
+        lp.tr = FakeTrackerBase()
         lp.cfg = copy.deepcopy(DEFAULTS)
         rv = {"skipped": "docs only", "pass": False, "plan": {"run": False}, "findings": []}
         body = lp._pr_body({"number": 7}, {"summary": "s"}, FakeRun(gates=GATES, reviews=[rv], tdd=WEAK), None)

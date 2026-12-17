@@ -11,11 +11,13 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import followup, hooks, report, util  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 class AtomicWrite(unittest.TestCase):
@@ -54,7 +56,7 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-class Tracker:
+class Tracker(FakeTrackerBase):
     """Records label moves and comments; `broken` names methods that raise like a failing gh call."""
 
     def __init__(self, labels=("in-progress",), state="OPEN"):

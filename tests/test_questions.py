@@ -18,6 +18,7 @@ from agentkit.followup import MARKER  # noqa: E402
 from agentkit.llm import LLMError  # noqa: E402
 from agentkit.loop import IMPL_Q_SCHEMA, IMPL_SCHEMA, Loop, Run  # noqa: E402
 from test_untrusted import in_block  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 TRUSTED = DEFAULTS["pr"]["trusted_associations"]
 Q = {"question": "Keep the old API?", "options": ["yes, deprecate", "no, remove"], "recommended": "a", "why": "callers"}
@@ -108,7 +109,7 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-class Tracker:
+class Tracker(FakeTrackerBase):
     def __init__(self):
         self.iss = {7: {"number": 7, "title": "Ticket 7", "body": BODY, "labels": ["ready-for-agent"], "state": "OPEN"}}
         self.labels, self.comments = [], []

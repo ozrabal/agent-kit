@@ -8,12 +8,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import doctor, followup, report, stale  # noqa: E402
 from agentkit.util import write_json  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 TRACKED = ["app.py", "todo/store.py", "todo/cli.py", "tests/test_store.py"]
 
@@ -145,7 +147,7 @@ class Deleted(unittest.TestCase):
 LABELS = DEFAULTS["tracker"]["labels"]
 
 
-class Tracker:
+class Tracker(FakeTrackerBase):
     """Ready issues, open PRs with their files; records label moves and comments."""
 
     def __init__(self, issues, prs=()):

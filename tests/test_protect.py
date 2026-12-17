@@ -7,11 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import doctor, protect  # noqa: E402
 from agentkit.config import DEFAULTS, runs_dir  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 def config(**over):
@@ -145,7 +147,7 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-class Tracker:
+class Tracker(FakeTrackerBase):
     """Just enough tracker for do_ticket with _ship stubbed."""
 
     def __init__(self, body):

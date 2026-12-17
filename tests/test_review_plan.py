@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, has_criteria, prompt, review_plan, review_system  # noqa: E402
 from test_summary import FakeRun  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 AC = "Do it.\n\n## Acceptance criteria\n- works\n"
 
@@ -103,6 +104,7 @@ class HasCriteria(unittest.TestCase):
 
 def pr_body(reviews):
     lp = Loop.__new__(Loop)  # _pr_body needs only cfg
+    lp.tr = FakeTrackerBase()
     lp.cfg = copy.deepcopy(DEFAULTS)
     issue = {"number": 7, "key": "#7", "title": "t"}
     return lp._pr_body(issue, {"summary": "s"}, FakeRun(gates=None, reviews=reviews, tdd=None), None)

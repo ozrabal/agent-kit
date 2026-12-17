@@ -67,6 +67,46 @@ class Doctor(unittest.TestCase):
         self.assertIn("install", res["claude"]["hint"].lower())
         self.assertTrue(res["git"]["ok"])
 
+    def md(self):
+        c = config(self.root, {})
+        c["tracker"]["type"] = "markdown"
+        return c
+
+    def test_backlog_is_checked_only_for_markdown(self):
+        self.assertNotIn("backlog", self.results(config(self.root, {}), FakeRun(HEALTHY)))
+
+    def test_backlog_ok_counts_statuses(self):
+        text = "## BL-1: A\nStatus: ready\n\n### Done when\n- a\n\n## BL-2: B\nStatus: done\n\n### Done when\n- b\n"
+        res = self.results(self.md(), FakeRun({**HEALTHY, "git show": (0, text)}))["backlog"]
+        self.assertTrue(res["ok"])
+        self.assertIn("BACKLOG.md on origin/main: 2 items (1 ready, 1 done)", res["hint"])
+
+    def test_backlog_warns_on_local_work_that_is_not_in_the_file(self):
+        text = "## BL-1: A\nStatus: needs_human\n\n### Done when\n- a\n"
+        ov = self.root / ".agent" / "runs" / "backlog-status.json"
+        ov.parent.mkdir(parents=True, exist_ok=True)
+        ov.write_text(json.dumps({"items": {"BL-1": {"status": "done", "notes": [{"author": "agent-kit", "at": "t", "body": "x"}]}},
+                                  "added": {"BL-1": "## BL-1: Other\nStatus: todo\n\n### Done when\n- b\n"}}))
+        res = self.results(self.md(), FakeRun({**HEALTHY, "git show": (0, text)}))["backlog"]
+        self.assertTrue(res["warn"])
+        for part in ("done here but not in the file: BL-1 (set Status: done and push)",
+                     "split items clash with pushed ones: BL-1 (give them a free number)", "1 note only local"):
+            self.assertIn(part, res["hint"])
+
+    def test_backlog_problems_fail(self):
+        res = self.results(self.md(), FakeRun({**HEALTHY, "git show": (0, "## BL-1: A\nStatus: maybe\n")}))["backlog"]
+        self.assertFalse(res["ok"])
+        self.assertIn("unknown status 'maybe'", res["hint"])
+
+    def test_backlog_missing_fails(self):
+        res = self.results(self.md(), FakeRun({**HEALTHY, "git show": (128, "")}))["backlog"]
+        self.assertFalse(res["ok"])
+        self.assertIn("commit and push it", res["hint"])
+
+    def test_labels_and_protection_skip_markdown_tickets_but_not_prs(self):
+        names = self.results(self.md(), FakeRun({**HEALTHY, "git show": (128, "")}))
+        self.assertNotIn("labels", names)
+
     RULES = "gh api --paginate --slurp repos/{owner}/{repo}/rules/branches/main"
     CLASSIC = "gh api repos/{owner}/{repo}/branches/main/protection"
     NOT_FOUND = json.dumps({"message": "Branch not protected", "status": "404"})

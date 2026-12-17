@@ -39,6 +39,8 @@ def actor_association(login, owner, permission):
 
 def problem(cfg):
     """doctor's warning for the rule (None when it is fine): anyone may hand in a ticket, or nobody may."""
+    if cfg["tracker"]["type"] == "markdown":
+        return None
     if not cfg["tracker"]["trusted_authors_only"]:
         return "ticket text goes verbatim into the prompts; set it true unless every issue author is trusted"
     if not cfg["pr"]["trusted_associations"]:
@@ -48,6 +50,9 @@ def problem(cfg):
 
 def line(cfg):
     """Who may hand the loop a ticket, for `run --dry-run` ("trust: <line>") and doctor."""
+    t, b = cfg["tracker"], cfg["branch"]
+    if t["type"] == "markdown":
+        return f"items of {t['file']} on {b['remote']}/{b['base']} only: whoever may push there is trusted"
     if not cfg["tracker"]["trusted_authors_only"]:
         return "off (tracker.trusted_authors_only: false): any ready issue is a ticket, whoever wrote it"
     who = ", ".join(cfg["pr"]["trusted_associations"]) or "nobody (pr.trusted_associations is empty)"
