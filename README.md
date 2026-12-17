@@ -42,6 +42,7 @@ agent-kit run --wait           # keep going: poll open PRs (comments, CI, merges
 agent-kit run --wait --keys E18-01..E18-04  # only these tickets; stops when they are done
 agent-kit address 12           # handle new review comments and failed CI on #12's open PR now
 agent-kit retro [--no-llm]     # repeated gate errors, findings, denials across runs -> proposed rules, gotchas
+agent-kit audit [persp…] [--paths …] [--dry-run]  # review perspectives sweep the repo -> tickets to refine
 agent-kit kb inbox             # learned lessons waiting for review (never in context packs)
 agent-kit kb promote E1-01-1.md [--to gotchas|conventions|rules/<name>]  # accept one (one commit)
 agent-kit kb garden [--apply]   # expired, orphaned, stale, near-duplicate notes; --apply marks them (one commit)
@@ -682,6 +683,35 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 `agent-kit report` ends with a `retro:` line (count, cost, proposals, last run), and `doctor` warns
 (`retro`) when something repeats in the runs since the last retro that asked the LLM.
 
+## Audit: findings become tickets
+
+`agent-kit audit [perspective…] [--paths <path>…] [--dry-run]` runs the review perspectives
+(`review.perspectives`; all, or the named ones) over the repo as it is. Each perspective gets the tracked
+files in its `paths` (`git ls-files`, narrowed to `--paths`, a file or a folder); one with no files is
+skipped with no LLM call. Each runs one lean, read-only call (`Read,Grep,Glob`; the perspective's
+`model`, else `models.audit`, default `sonnet`; `budget_usd.audit` 0.5 per call; `prompts/audit-system.md`
+with the perspective's focus) that returns findings and `unread`, the files of its scope it did not read.
+
+- A finding has an `id`, a priority `P0`–`P3`, a title, `where` (`file:line`), evidence, `done_when` and,
+  when possible, a `check` command. One without an id, a priority, a `file:line` or text is dropped (counted
+  as malformed). Duplicates (below) are skipped first; of the rest every P0/P1 is kept, plus at most 15 others
+  per perspective (the rest counted as dropped).
+- Each kept finding becomes a ticket titled `P<n>: <title>`: `Where:` and `Priority: <n>` lines (backlog item
+  fields on the Markdown tracker), `## Evidence`, `## Acceptance criteria` with its done-when (`### Done when`
+  in the backlog), a `Check:` line, and its source. It is created with the refine label
+  (`tracker.labels.refine`), so a human checks it and labels it ready before the loop takes it.
+- A finding whose file an open ticket names (as a whole path) and whose title is a near-duplicate of that
+  ticket's (the `kb.similar` check, without a backlog ID or `P<n>:` in front) is skipped as a duplicate, also
+  of tickets the same audit created.
+- `--dry-run` prints the tickets and creates none (it still reads the open tickets for duplicates).
+- Each perspective's `unread` files are printed. A failed call, an answer without the lists, or a reported
+  prompt injection leaves that perspective not covered (nothing created for it) and exits 1. So does a
+  ticket that cannot be created (e.g. the refine label is missing); the others are still created.
+
+Every audit appends a row to `.agent/runs/audit.jsonl` (perspectives, paths, dry run, cost, created,
+duplicates, failed creates, not covered, unread files per perspective); its calls are logged in `.agent/runs/audit-cost.jsonl` under step
+`audit:<perspective>`. `agent-kit report` ends with an `audit:` line.
+
 ## Token use
 
 - Agents get a prepared context pack (~2-4k tokens) instead of exploring.
@@ -759,6 +789,9 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
   fixed instructions in the system prompt (`prompts/retro-system.md`), the script's aggregate (capped at
   `retro.max_chars`) and the known rules/gotchas (capped) in the user message; never full logs.
+- Audit: runs only when asked. One lean, read-only call per perspective with files in its paths, each capped
+  by `budget_usd.audit` (0.5); the user message is only the file list, the instructions and focus are the
+  system prompt. A perspective with no files costs nothing.
 - External text as data: the shared preamble (`prompts/untrusted.md`, about 120 tokens) is part of every
   system prompt that reads external text (cached with it), and the tags add a few tokens per block. Needed
   so every call states the trust boundary; each schema has one more field, `injection`, usually empty.
