@@ -84,6 +84,28 @@ see [The generated index](#the-generated-index-index-home-and-kb-publish).
 If gates or review still fail after the rounds, the loop pushes a **draft** PR with a
 "Needs a human" section, swaps `in-progress` for `needs-human` and stops. `agent-kit run --ticket N` resumes it.
 
+### Stages (`loop.stages`)
+
+From the worktree on, a ticket runs as an ordered list of stages (`agentkit/stages.py`):
+`workspace -> triage -> implement -> questions -> quality -> ship`. `quality` holds the gates, review,
+red/green and `Check:` rounds; `ship` the ticket note, push and PR. Each stage returns `done`, `review`
+(pause: stale ticket or questions asked; someone has to answer) or `blocked` (with a reason and who unblocks it;
+the ticket still ships, as a draft PR that needs a human). Every result is one row in
+`.agent/runs/<n>/state.json` `stages`, and `agent-kit log <n>` lists them under `## stages`.
+
+Resume: a run that crashes after `quality` (say the push fails) does not review the same commit again: when
+the worktree head is the one `quality` finished at, `agent-kit run --ticket N` replays its result and goes on to
+`ship`. Any new commit runs `quality` again.
+
+`loop.stages` (default `{"disable": [], "add": []}`):
+
+- `disable`: optional stages to skip (`triage`); each skip is logged and recorded as `skipped`.
+- `add`: project stages, each after a named stage before `ship` (built-in or added before it), e.g.
+  `{"name": "docs", "after": "quality", "run": "make docs-check"}` (no shell, gate environment,
+  `loop.check_timeout`; exit 0 passes) or `{"name": "docs", "after": "quality", "prompt": "README lists every
+  command"}` (one lean call on the diff, `models.review_light`, `budget_usd.verify`). A failing stage blocks:
+  the PR goes out as needs a human with the stage's reason. `agent-kit doctor` names a stage it cannot place.
+
 ### Ticket format
 
 A ticket is a GitHub issue. The loop reads:
@@ -733,7 +755,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule
@@ -935,4 +957,5 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 - Another tracker: subclass `Tracker` in `agentkit/tracker.py` (issue operations; PR operations stay on its
   `forge`, a `GitHubForge`) and add it to `make()`.
 - Another language's symbols/imports: add regexes to `SYM` / `imports()` in `agentkit/kb.py`.
+- A project step without forking: `loop.stages.add` (a command or a lean prompt after a named stage).
 - Prompts: `prompts/*.md` (`$placeholders`).

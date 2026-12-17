@@ -5,6 +5,8 @@ per ticket:  pick (script) -> label in-progress -> worktree + setup -> context p
              -> implement (LLM) -> autofix + gates (script) -> fix rounds (LLM, resumed session)
              -> commit -> review (lean LLM, diff only) -> fix rounds -> ticket note + lessons
              -> push -> PR (no generated index: the kit worktree refreshes it after a merge, `kb publish` ships it)
+             From the worktree on these run as stages (stages.py, loop.stages): workspace, triage, implement,
+             questions, quality, ship; each result is recorded, so a crashed run resumes after the last one.
 between:     merge policy "pause": stop (or --wait: poll gh, no LLM) until the PR merges,
              then reconcile: label done, close issue, remove worktree.
              merge policy "auto": the same polls also merge a PR once CI is green and nothing is new.
@@ -20,7 +22,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, riskscan, scope, spend, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -76,6 +78,11 @@ VERIFY_SCHEMA = {
     },
     "required": ["verdict", "reason", "note", "injection"],
 }
+STAGE_SCHEMA = {  # a loop.stages.add prompt stage
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"}, "reason": {"type": "string"}, "injection": untrusted.FIELD},
+    "required": ["ok", "reason", "injection"],
+}
 REFUTING = ("doesnt_exist", "already_handled", "not_in_diff", "wrong_claim")  # the reasons a REFUTED verdict needs
 TRIAGE_SCHEMA = {
     "type": "object",
@@ -111,6 +118,7 @@ class Injected(Exception):
     """A model reported external text that tries to instruct it (untrusted.reported): the ticket stops at needs_human
     (before the PR: nothing is pushed; after: nothing more is pushed). Not a RuntimeError, so no generic failure
     handler can swallow it."""
+    stage_status = "review"  # stages.run_all records the stop as a pause for a person
 
     def __init__(self, step, items):
         super().__init__(f"{untrusted.INJECTION} reported by {step}")
@@ -1107,6 +1115,9 @@ class Loop:
             for cmd, why in self._checks_of(issue, "checks"):
                 if not why:
                     log(f"checks: {key} Check: `{cmd}` would run after gates (must fail on base, pass on the branch)")
+            spec = c["loop"]["stages"]
+            log("dry run: stages " + " -> ".join(s.name + (" (disabled)" if stages.disabled(s, spec) else "")
+                                                  for s in self.stage_list()))
             log(f"dry run: {key} would start; prompt is {len(impl_prompt)} chars (~{len(impl_prompt) // 4} tokens)")
             return True
 
@@ -1161,41 +1172,62 @@ class Loop:
             self.tr.set_status(n, "ready", "wip")
         if labels["needs_human"] in self.tr.get(n)["labels"]:  # a failed run started again (set_status updated it)
             self.tr.remove_label(n, "needs_human")
-        failure = None
+        x = {"run": run, "issue": issue, "impl_prompt": impl_prompt, "answers": answers, "fresh": fresh,
+             "ws": None, "impl": None, "failure": None}
+        spec = c["loop"]["stages"]
+        seq = self.stage_list()
+        at = next(i for i, s in enumerate(seq) if s.name == "ship")
+        rec = _StageRec(run, x)
         try:
-            ws = self.workspace(run, issue)
-            self._protect(run, ws, issue)
-            if answers:
-                impl = self._resume_answered(run, ws, issue, impl_prompt, answers)
-            elif run["session"] and self._has_changes(ws):
-                log("resuming: existing changes and session found, skipping implement")
-                impl = run["impl"]
-            else:
-                if fresh and not run["session"] and self._check_stale(run, ws, issue):
-                    return True  # stale: labelled refine, the loop goes on
-                refused = self._checks_refused(run, issue, 0)
-                if refused:  # no session spent on a ticket whose check can never run
-                    raise RuntimeError(f"{refused['reason']}. {refused['details']}")
-                impl = self._impl(run, ws, impl_prompt, "implement", schema=self._impl_schema(run))
-            if self._ask(run, issue, impl):
+            res = stages.run_all(seq[:at], x, rec, spec)
+            if res.status == stages.REVIEW:  # stale (refine) or questions asked: the loop goes on
                 return True
-            if not self._has_changes(ws):
-                raise RuntimeError("implementer produced no changes")
-            failure = self._quality_rounds(run, ws, issue)
-            impl = run["impl"]
+            if res.status == stages.BLOCKED:
+                x["failure"] = x["failure"] or res.data or _stamped({"reason": res.reason, "details": res.details})
+            x["impl"] = run["impl"]  # what quality left (also when it was replayed)
         except Injected as e:
             self._stop_injected(run, e)
             return False
         except (RuntimeError, llm.LLMError) as e:
-            failure = _stamped({"reason": str(e)[:3000]})
-            ws = Path(run["ws"]) if run["ws"] else None
-            impl = run["impl"] or {"summary": "", "pr_sections": [], "lessons": [], "concerns": []}
+            x["failure"] = _stamped({"reason": str(e)[:3000]})
+            x["ws"] = Path(run["ws"]) if run["ws"] else None
+            x["impl"] = run["impl"] or {"summary": "", "pr_sections": [], "lessons": [], "concerns": []}
+        ws, failure = x["ws"], x["failure"]
         if ws is None or not self._has_changes(ws):
             run.set(status="failed", failure=failure, failure_reported=None)
             log(f"{key}: failed before any change: {failure['reason'][:300] if failure else ''}")
             self._report_failure(run)
             return False
-        return self._ship(run, ws, issue, impl, failure)
+        stages.run_all(seq[at:], x, rec, spec)
+        return x.get("shipped", False)
+
+    def _added_stage(self, entry, x):
+        """A loop.stages.add stage: `run` (no shell, gate env, loop.check_timeout; exit 0 passes) or `prompt` (one
+        lean call on the diff, models.review_light, budget_usd.verify). Fails: BLOCKED, the PR goes out as needs a human."""
+        c, run, ws, name = self.cfg, x["run"], x["ws"], entry["name"]
+        if entry.get("run"):
+            r = checks.run(entry["run"], ws, agentenv.gate_env(c, self.environ), c["loop"]["check_timeout"])
+            log(f"stage {name}: `{entry['run']}` exit {r['code']} after {r['secs']}s")
+            if r["code"] == 0:
+                return stages.Result(stages.DONE)
+            return stages.Result(stages.BLOCKED, f"stage {name}: `{entry['run']}` " +
+                                 (f"exited {r['code']}" if r["code"] is not None else f"timed out after {r['secs']}s"), "user")
+        diff = out(["git", "diff", f"{self.upstream}...HEAD"], cwd=ws)
+        text = prompt("stage", key=run["key"], rule=entry["prompt"], base=self.upstream,
+                      ticket=untrusted.ticket(run["title"] or "", x["issue"].get("body") or ""),
+                      diff=untrusted.wrap("diff", clip(diff, c["review"]["diff_chars"])))
+        res, _ = self._llm(run, text, cwd=ws, step=f"stage:{name}", budget_key="verify", model=c["models"]["review_light"],
+                           schema=STAGE_SCHEMA, lean=True, system=untrusted.PREAMBLE, tools="",
+                           timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
+        self._injected(run, f"stage:{name}", res)
+        if res.get("ok"):
+            return stages.Result(stages.DONE)
+        return stages.Result(stages.BLOCKED, f"stage {name}: {one_line(res.get('reason') or 'failed')[:300]}", "user")
+
+    def stage_list(self):
+        """The ticket's stages in order, loop.stages applied (stages.order)."""
+        return stages.order([_Workspace(self), _Triage(self), _Implement(self), _Questions(self), _Quality(self),
+                             _Ship(self)], self.cfg["loop"]["stages"], self._added_stage)
 
     def _start_fresh(self, run):
         """An abandoned run, or one stopped by a reported injection, starts fresh (Loop._restart); True when it did.
@@ -2076,6 +2108,99 @@ class Loop:
             run.set(parallel={**run["parallel"], **r})
             log(f"parallel: #{num} exited {r['exit']} after {r['secs']}s (status {run['status']})")
         return max(parallel.worst(res), 2 if failed else 0), len(sel["picked"])
+
+
+class _StageRec:
+    """stages.run_all's record of a ticket: state.json `stages`, the worktree head."""
+
+    def __init__(self, run, x):
+        self.run, self.x = run, x
+
+    @property
+    def rows(self):
+        return self.run["stages"] or []
+
+    @property
+    def head(self):
+        ws = self.x["ws"]
+        return out(["git", "rev-parse", "HEAD"], cwd=ws).strip() if ws and Path(ws).exists() else None
+
+    def record(self, row):
+        self.run.set(stages=self.rows + [row])
+
+
+class _Builtin(stages.Stage):
+    def __init__(self, loop):
+        self.loop = loop
+
+
+class _Workspace(_Builtin):
+    name = "workspace"
+
+    def run(self, x):
+        x["ws"] = self.loop.workspace(x["run"], x["issue"])
+        self.loop._protect(x["run"], x["ws"], x["issue"])
+        return stages.Result(stages.DONE)
+
+
+class _Triage(_Builtin):
+    """A fresh start (no session, no answers): the ticket's `Check:` lines before implement (Loop._check_stale)."""
+    name, optional = "triage", True
+
+    def run(self, x):
+        run = x["run"]
+        if x["fresh"] and not x["answers"] and not run["session"] and self.loop._check_stale(run, x["ws"], x["issue"]):
+            return stages.Result(stages.REVIEW, "stale: labelled refine", owner="user")
+        return stages.Result(stages.DONE)
+
+
+class _Implement(_Builtin):
+    name = "implement"
+
+    def run(self, x):
+        L, run, issue, ws = self.loop, x["run"], x["issue"], x["ws"]
+        if x["answers"]:
+            x["impl"] = L._resume_answered(run, ws, issue, x["impl_prompt"], x["answers"])
+        elif run["session"] and L._has_changes(ws):
+            log("resuming: existing changes and session found, skipping implement")
+            x["impl"] = run["impl"]
+        else:
+            refused = L._checks_refused(run, issue, 0)
+            if refused:  # no session spent on a ticket whose check can never run
+                raise RuntimeError(f"{refused['reason']}. {refused['details']}")
+            x["impl"] = L._impl(run, ws, x["impl_prompt"], "implement", schema=L._impl_schema(run))
+        return stages.Result(stages.DONE)
+
+
+class _Questions(_Builtin):
+    name = "questions"
+
+    def run(self, x):
+        if self.loop._ask(x["run"], x["issue"], x["impl"]):
+            return stages.Result(stages.REVIEW, "questions asked on the issue", owner="user")
+        return stages.Result(stages.DONE)
+
+
+class _Quality(_Builtin):
+    """Gates, review, red/green and Check rounds (Loop._quality_rounds); resumable: a crash after it does not
+    review the same head again."""
+    name, resumable = "quality", True
+
+    def run(self, x):
+        if not self.loop._has_changes(x["ws"]):
+            raise RuntimeError("implementer produced no changes")
+        x["failure"] = self.loop._quality_rounds(x["run"], x["ws"], x["issue"])
+        x["impl"] = x["run"]["impl"]
+        f = x["failure"]
+        return stages.Result(stages.BLOCKED, f["reason"], "user", f.get("details") or "", f) if f else stages.Result(stages.DONE)
+
+
+class _Ship(_Builtin):
+    name, final = "ship", True
+
+    def run(self, x):
+        x["shipped"] = self.loop._ship(x["run"], x["ws"], x["issue"], x["impl"], x["failure"])
+        return stages.Result(stages.DONE) if x["shipped"] else stages.Result(stages.BLOCKED, (x["failure"] or {}).get("reason", ""), "user")
 
 
 def undone_reason(labels, names, done, unmet, run_status, refine_reasons, untrusted=None):

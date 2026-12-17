@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import checks, inbox, kbhome, spend
+from . import checks, inbox, kbhome, spend, stages
 from .followup import poll_text
 from .llm import step_kind
 from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
@@ -154,7 +154,7 @@ def newer(rows, since):
 
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
-                 "overrides", "stale", "injection", "checks")  # state.json lists whose entries carry a ts
+                 "overrides", "stale", "injection", "checks", "stages")  # state.json lists whose entries carry a ts
 STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons")  # one dict with a ts, the last recorded
 
 
@@ -348,7 +348,7 @@ def run_lines(state, labels=None):
                else f"override: {o['was']} cleared by `agent-kit address` (ci rounds {o['ci_rounds'] or 0}, "
                     f"comment rounds {o['comment_rounds'] or 0})" for o in state.get("overrides") or []]
     return lines + stale_lines(state) + (["## follow-up", *follow] if follow else []) + refine_lines(state) \
-        + parallel_lines(state) + lessons_lines(state)
+        + parallel_lines(state) + lessons_lines(state) + (["## stages", *stages.lines(state["stages"])] if state.get("stages") else [])
 
 
 def lessons_lines(state):

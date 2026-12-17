@@ -76,6 +76,9 @@ DEFAULTS = {
         "parallel": 1,
         # implement may stop and ask (issue comment, label needs_human); answered on the issue, the session resumes
         "questions": {"enabled": False, "max_rounds": 2, "default_after_hours": None},
+        # stages (agent-kit log shows each result): disable optional ones ("triage"), add a project stage after a
+        # named one: {"name": "docs", "after": "quality", "run": "make docs"} or "prompt": "<rule the diff must follow>"
+        "stages": {"disable": [], "add": []},
         "max_fix_rounds": 2, "max_review_rounds": 2, "timeout_seconds": 3600,
         "max_ci_rounds": 2, "max_comment_rounds": 2,  # per PR, after it is open (agent-kit address / run --wait)
         "max_fix_rounds_ticket": 6,  # gate-fix rounds over all passes of a ticket (max_fix_rounds is per pass)
