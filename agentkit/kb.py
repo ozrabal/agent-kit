@@ -13,18 +13,18 @@ index.sqlite    FTS5 search index, rebuilt from the files above (gitignored)
 Everything is parsed by scripts. The LLM only writes summaries for files that have
 no header comment, and only again when a file's symbols or size change a lot.
 """
-import difflib
 import fnmatch
 import hashlib
 import json
 import posixpath
 import re
 import sqlite3
+from datetime import date
 from pathlib import Path
 
-from . import llm, spend
+from . import llm, notes, spend
 from .agentenv import agent_env
-from .util import clip, log, one_line, out
+from .util import clip, log, one_line, out, plural, sh, write_atomic
 
 LANG = {
     ".ts": "js", ".tsx": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js",
@@ -135,7 +135,7 @@ def _front_value(v):
 def front_matter(text):
     """A markdown file with an optional `---` frontmatter block -> (meta dict, body)."""
     meta, body, key = {}, text, None
-    m = re.match(r"---\s*\n(.*?)\n---\s*(?:\n|$)", text, re.S)
+    m = notes.FRONT.match(text)
     if m:
         body = text[m.end():]
         for l in m.group(1).splitlines():
@@ -157,7 +157,8 @@ def parse_rule(text, name):
     body = body.strip()
     first = next((l.strip().lstrip("#").strip() for l in body.splitlines() if l.strip()), name)
     return {"name": name, "paths": [paths] if isinstance(paths, str) else paths,
-            "summary": meta.get("summary") or first, "text": body}
+            "summary": meta.get("summary") or first, "text": body,
+            "meta": notes.rule_meta({k: meta[k] for k in notes.FIELDS if k in meta})}
 
 
 def _zero_folders(glob):
@@ -193,9 +194,24 @@ def rule_text(rule):
             f"---\n\n{str(rule.get('text') or '').strip()}\n")
 
 
-def load_rules(cfg, cwd):
+def changed_since(cwd):
+    """changed(path, since): True when a commit after the day `since` (YYYY-MM-DD) touched the repo path.
+    Cached per call site; a git error counts as unchanged."""
+    seen = {}
+
+    def changed(path, since):
+        if (path, since) not in seen:
+            r = sh(["git", "log", "-1", "--format=%H", f"--after={since}T23:59:59", "--", path], cwd=cwd, check=False)
+            seen[(path, since)] = r.returncode == 0 and bool(r.stdout.strip())
+        return seen[(path, since)]
+    return changed
+
+
+def load_rules(cfg, cwd, dead=False):
+    """The rules/*.md files; superseded and expired ones only with dead=True (#63)."""
     d = kdir(cfg, cwd) / "rules"
-    return [parse_rule(f.read_text(), f.stem) for f in sorted(d.glob("*.md"))] if d.is_dir() else []
+    rules = [parse_rule(f.read_text(), f.stem) for f in sorted(d.glob("*.md"))] if d.is_dir() else []
+    return rules if dead else [r for r in rules if notes.live(r["meta"])]
 
 
 def rules_for(cfg, cwd, paths):
@@ -210,7 +226,7 @@ def render_rules(rules):
 def review_rules(cfg, cwd, changed):
     """What the review checks against: conventions.md (global rules) + the rules for the changed files."""
     c = kdir(cfg, cwd) / "conventions.md"
-    parts = [c.read_text().strip()] if c.exists() else []
+    parts = [notes.live_text(c.read_text()).strip()] if c.exists() else []
     rules = rules_for(cfg, cwd, changed)
     if rules:
         parts.append("## Rules for the changed files\n\n" + render_rules(rules))
@@ -584,7 +600,7 @@ def index(cfg, cwd):
     for kind in ("gotchas", "conventions"):
         f = d / f"{kind}.md"
         if f.exists():
-            for l in f.read_text().splitlines():
+            for l in f.read_text().splitlines():  # every bullet, comment kept: context filters and marks (#63)
                 if l.startswith("- "):
                     db.execute("INSERT INTO notes VALUES (?,?)", (kind, l[2:]))
     db.commit()
@@ -658,7 +674,9 @@ def context(cfg, cwd, text, key=None, related_keys=()):
                 have.add(src)
     if neigh:
         out_ += ["", "## Neighbours in the import graph", *[line(allrows[p], why) for p, why in neigh[:10]]]
-    rules = rules_for(cfg, cwd, [r["path"] for r in picked])
+    changed = changed_since(cwd)
+    rules = [{**r, "summary": r["summary"] + notes.verify_mark(r["meta"], changed)}
+             for r in rules_for(cfg, cwd, [r["path"] for r in picked])]
     if rules:
         out_ += ["", "## Rules for these files", render_rules(rules)]
 
@@ -679,15 +697,16 @@ def context(cfg, cwd, text, key=None, related_keys=()):
 
     g = d / "gotchas.md"
     if g.exists():
-        bullets = [l for l in g.read_text().splitlines() if l.startswith("- ")]
+        bullets = notes.live_bullets(g.read_text(), changed=changed)
         if len("\n".join(bullets)) > 2500 and q:
-            bullets = ["- " + t for (t,) in db.execute(
-                "SELECT text FROM notes WHERE kind='gotchas' AND notes MATCH ? ORDER BY rank LIMIT 15", (_fts(q),))]
+            hits = db.execute("SELECT text FROM notes WHERE kind='gotchas' AND notes MATCH ? ORDER BY rank LIMIT 45",
+                              (_fts(q),))
+            bullets = notes.live_bullets("\n".join("- " + t for (t,) in hits), changed=changed)[:15]
         if bullets:
             out_ += ["", "## Gotchas from past tickets", *bullets]
     c = d / "conventions.md"
     if c.exists():
-        bullets = [l for l in c.read_text().splitlines() if l.startswith("- ")]
+        bullets = notes.live_bullets(c.read_text(), changed=changed)
         if bullets:
             out_ += ["", "## Conventions", clip("\n".join(bullets), 3000)]
     return clip("\n".join(out_), k["context_chars"])
@@ -706,9 +725,68 @@ def write_ticket(cfg, cwd, key, title, number, summary, files_stat, lessons, pr=
     (d / "tickets" / f"{safe}.md").write_text("\n".join(body) + "\n")
 
 
-def similar(a, b):
-    """Near-duplicate text: the check add_lessons and retro use before adding a lesson or a rule."""
-    return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio() > 0.8
+similar = notes.similar  # near-duplicate text: add_lessons, retro and `kb garden`
+
+
+NOTE_FILES = ("gotchas.md", "conventions.md")
+
+
+def all_notes(cfg, cwd):
+    """Every note, dead ones too: [{file (kb-relative), line (1-based; None for a rule file), text, meta}]."""
+    d = kdir(cfg, cwd)
+    items = []
+    for name in NOTE_FILES:
+        f = d / name
+        for i, l in enumerate(f.read_text().splitlines() if f.exists() else [], 1):
+            if l.startswith("- "):
+                text, meta = notes.split(l[2:])
+                items.append({"file": name, "line": i, "text": text, "meta": meta})
+    items += [{"file": f"rules/{r['name']}.md", "line": None, "text": r["summary"], "meta": r["meta"]}
+              for r in load_rules(cfg, cwd, dead=True)]
+    return items
+
+
+def garden(cfg, cwd, today=None):
+    """`kb garden` findings (agentkit/notes.garden) for this repo."""
+    return notes.garden(all_notes(cfg, cwd), today or date.today(), lambda p: (Path(cwd) / p).exists(),
+                        changed_since(cwd))
+
+
+STALE_ONLY = "kb garden: nothing to apply (stale notes need a human: re-verify and update `verified`)"
+
+
+def garden_apply(cfg, cwd, findings, run=sh, now=None):
+    """`kb garden --apply`: mark what the findings list (notes.marks; stale is only reported), in one commit of
+    just the touched files. Refuses when one of them has uncommitted changes; a failed commit puts them back."""
+    from .inbox import _commit, _record, _rel, _restore, _snapshot  # promote's commit helpers; inbox imports kb
+    todo = [f for f in findings if notes.marks(f)]
+    if not todo:
+        return STALE_ONLY
+    kd = kdir(cfg, cwd)
+    files = sorted({f["file"] for f in todo})
+    paths = [_rel(cwd, kd / name) for name in files]
+    dirty = run(["git", "status", "--porcelain", "--", *paths], cwd=cwd).stdout.strip()
+    if dirty:
+        raise ValueError(f"{', '.join(l[3:] for l in dirty.splitlines())}: uncommitted changes, "
+                         "commit or stash them first")
+    snap = _snapshot([kd / name for name in files])
+    try:
+        for name in files:
+            p, mine = kd / name, [f for f in todo if f["file"] == name]
+            text = p.read_text()
+            write_atomic(p, notes.apply_bullets(text, mine) if name in NOTE_FILES else notes.apply_rule(text, mine[0]))
+        _commit(cwd, paths, f"chore(kb): garden {plural(len(todo), 'note')}", run)
+    except BaseException:
+        run(["git", "reset", "-q", "--", *paths], cwd=cwd, check=False)
+        _restore(snap)
+        raise
+    if any(n.startswith("rules/") for n in files):
+        write_digest(cfg, cwd)
+    for f in todo:
+        _record(cfg, now, action="garden", kind=f["kind"], file=f["file"], line=f.get("line"), text=f["text"])
+    msg = f"{plural(len(todo), 'note')} marked superseded in {', '.join(files)}"
+    log(f"kb garden: {msg}")
+    return msg
 
 
 def add_lessons(cfg, cwd, items):
@@ -719,7 +797,7 @@ def add_lessons(cfg, cwd, items):
     for kind, text, key in items:
         f = d / f"{'conventions' if kind.startswith('conv') else 'gotchas'}.md"
         cur = f.read_text()
-        existing = [l[2:] for l in cur.splitlines() if l.startswith("- ")]
+        existing = [notes.split(l[2:])[0] for l in cur.splitlines() if l.startswith("- ")]
         t = one_line(text).rstrip(".")
         if not t or any(similar(t, e) for e in existing):
             continue
@@ -734,7 +812,7 @@ def stats(cfg, cwd):
     src = {}
     for r in rows.values():
         src[r.get("src", "none")] = src.get(r.get("src", "none"), 0) + 1
-    count = lambda f: sum(1 for l in (d / f).read_text().splitlines() if l.startswith("- ")) if (d / f).exists() else 0
+    count = lambda f: len(notes.live_bullets((d / f).read_text())) if (d / f).exists() else 0
     return {"files": len(rows), "summaries": src, "edges": sum(len(r["imports"]) for r in rows.values()),
             "tickets": len(list((d / "tickets").glob("*.md"))) if (d / "tickets").exists() else 0,
             "gotchas": count("gotchas.md"), "conventions": count("conventions.md")}

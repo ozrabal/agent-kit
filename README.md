@@ -27,7 +27,7 @@ python3 -m unittest discover -s tests
 ```sh
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
-agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch (and its protection), gates, KB, inbox, allow_bash
+agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch (and its protection), gates, KB, inbox, notes, allow_bash
 agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys); reads only
 agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
@@ -44,6 +44,7 @@ agent-kit address 12           # handle new review comments and failed CI on #12
 agent-kit retro [--no-llm]     # repeated gate errors, findings, denials across runs -> proposed rules, gotchas
 agent-kit kb inbox             # learned lessons waiting for review (never in context packs)
 agent-kit kb promote E1-01-1.md [--to gotchas|conventions|rules/<name>]  # accept one (one commit)
+agent-kit kb garden [--apply]   # expired, orphaned, stale, near-duplicate notes; --apply marks them (one commit)
 agent-kit kb reject E1-01-1.md # drop one (one commit if it was committed)
 agent-kit kb publish           # open or update the one `chore(kb): refresh index` PR (generated index)
 ```
@@ -553,6 +554,31 @@ Visible in the run log line (`inbox: N lessons from E1-01 waiting for review ...
 `doctor` (`inbox`: the count, a warning for lessons older than `kb.inbox_days`, default 14).
 `kb.inbox: false` keeps the old direct write into `gotchas.md` / `conventions.md` / `rules/` (still
 redacted), for projects that accept the risk.
+
+## Note lifecycle and `kb garden`
+
+A gotcha or convention can carry its lifecycle in an inline comment at the end of its bullet; a
+`rules/*.md` file carries the same fields in its frontmatter:
+
+```md
+- Parse dates with the store helper (E7) <!-- refs: todo/store.py; verified: 2026-12-01; expires: 2027-06-30 -->
+```
+
+- `status`: `active` (default) or `superseded`; `superseded_by`: what replaces it; `expires`: a date
+  (`YYYY-MM-DD`) after which it is dropped; `refs`: repo paths the note is about (comma list, or a
+  frontmatter list); `verified`: the date someone last checked it against those paths.
+- Notes without any of these (all older notes) count as active.
+- Context packs, the review rules and the rules digest skip superseded and expired notes and strip the
+  comment. When `git log` shows a commit to a `refs` path after the `verified` day, the pack marks the
+  note `(verify: <path> changed since <date>)`.
+- `agent-kit kb garden` (script only, no LLM) lists expired notes, orphaned ones (every `refs` path gone),
+  stale ones (a ref changed after `verified`) and near-duplicates of an earlier live note (`kb.similar`).
+  It changes nothing. `--apply` sets `status: superseded` on the expired, orphaned and duplicate notes it
+  listed (duplicates also get `superseded_by: <file>:<line>`), never deletes, and leaves stale notes for
+  a person to re-check (update `verified` or the text). One commit (`chore(kb): garden N notes`) of just
+  those files; it refuses when one has uncommitted changes.
+
+Visible in `doctor` (`notes`: counts per kind) and `.agent/runs/lessons.jsonl` (rows `garden`).
 
 ## The generated index: index home and `kb publish`
 

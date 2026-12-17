@@ -464,7 +464,7 @@ class PlanRulesTest(unittest.TestCase):
         self.assertTrue(text.startswith("---\n"))
         self.assertEqual(parse_rule(text, "x"), {"name": "x", "paths": ["todo/**", "tests/test_*.py"],
                                                  "summary": "Duplicate checks: ignore case",
-                                                 "text": "Use casefold().\nWhy: 'Milk' == 'milk'."})
+                                                 "text": "Use casefold().\nWhy: 'Milk' == 'milk'.", "meta": {}})
 
     def test_summary_with_brackets_and_quotes_round_trips(self):
         for summary in ('[api] use "X"', "'quoted' rule's end'", "a: b"):
