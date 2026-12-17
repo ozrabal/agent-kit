@@ -119,6 +119,18 @@ DEFAULTS = {
         # the review and makes it full
         "patterns": [],
         "light_max_lines": 300,  # above this: models.review, else models.review_light
+        # specialist reviews {name, paths, prompt, model}: a changed file in paths makes the review full and the
+        # matching ones run in place of the general review (prompt: a kit name or a repo .md file; model null =
+        # models.review). [] = none
+        "perspectives": [
+            {"name": "security", "prompt": "security", "model": None,
+             "paths": ["**/auth/**", "**/security/**", "**/permissions/**", ".github/workflows/**"]},
+            {"name": "database", "prompt": "database", "model": None,
+             "paths": ["**/migrations/**", "**/migrate/**", "*.sql", "**/schema.prisma", "**/alembic/**"]},
+            {"name": "infra", "prompt": "infra", "model": None,
+             "paths": ["*.tf", "*.tfvars", "**/Dockerfile", "**/Dockerfile.*", "**/docker-compose*.yml", "**/k8s/**",
+                       "**/helm/**", "**/terraform/**"]},
+        ],
         # a fresh lean call (models.verify) checks each blocking finding against its file's diff; REFUTED ones do
         # not fail the round (PR body: Disputed). Up to verify_max per round; the rest still block
         "verify": True,

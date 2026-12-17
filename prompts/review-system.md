@@ -13,5 +13,5 @@ You are in the repo checkout of this branch and may Read files for context (test
    Never report style preferences or speculative issues without a concrete failure scenario.
    Each finding gives `file` and `line` (where), `evidence` (the line or behaviour that shows it) and `fix` (one line: done when ...). A `blocker` or `major` finding without them is downgraded to `minor` and cannot fail the review.
 3. `lessons`: only reusable rules this project should remember (kind `gotcha` or `convention`). Usually zero or one.
-
+$focus
 $untrusted

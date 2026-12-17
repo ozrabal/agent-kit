@@ -22,10 +22,10 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
-from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, read_json, read_jsonl, sh, slug, write_atomic, write_json
+from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
 
 IMPL_SCHEMA = {
     "type": "object",
@@ -102,10 +102,12 @@ def prompt(name, **vals):
         untrusted=untrusted.PREAMBLE, **vals)
 
 
-def review_system(cfg):
+def review_system(cfg, focus=""):
     """The review's stable part (role, gates, instructions) as its system prompt: same for every
-    ticket of a project, so repeated reviews can read it from the prompt cache."""
-    return prompt("review-system", gate_names=", ".join(g["name"] for g in map(gates._norm, cfg["gates"])) or "(none)")
+    ticket of a project, so repeated reviews can read it from the prompt cache. focus: a perspective's text
+    (perspectives.focus), the same for every review by that perspective."""
+    return prompt("review-system", gate_names=", ".join(g["name"] for g in map(gates._norm, cfg["gates"])) or "(none)",
+                  focus=f"\n{focus.strip()}\n" if focus.strip() else "")
 
 
 def verify_system():
@@ -195,6 +197,11 @@ def review_plan(cfg, changed, diff_lines, body="", reviewed=None, risky=()):
     reviewed: the highest tier an earlier round of this ticket ran; a re-review never goes below it.
     risky: riskscan matches in the added lines; any one makes a review of code full."""
     p = _plan(cfg, changed, diff_lines, body, risky)
+    chosen = perspectives.select(cfg["review"].get("perspectives"), changed, cfg["models"]["review"]) if p["run"] else []
+    if chosen:
+        named = ", ".join(f"{x['name']} ({x['files'][0]})" for x in chosen)
+        p = {"run": True, "model": cfg["models"]["review"], "tier": "full", "perspectives": chosen,
+             "reason": (f"{p['reason']}; " if p["tier"] == "full" else "") + f"perspective {named}"}
     if reviewed and TIERS.index(p["tier"]) < TIERS.index(reviewed):
         model = cfg["models"]["review" if reviewed == "full" else "review_light"]
         p = {"run": True, "model": model, "tier": reviewed,
@@ -213,7 +220,7 @@ def _plan(cfg, changed, diff_lines, body, risky=()):
     if path:
         return {"run": True, "model": m["review"], "reason": f"risky path {path}", "tier": "full"}
     if changed and r["skip_under_lines"] > 0 and diff_lines <= r["skip_under_lines"] \
-            and not has_criteria(body, cfg["refine"]["criteria_heading"]):
+            and not perspectives.select(r.get("perspectives"), changed, None) and not has_criteria(body, cfg["refine"]["criteria_heading"]):
         return {"run": False, "model": None, "tier": "skip",
                 "reason": f"{diff_lines} changed lines <= review.skip_under_lines ({r['skip_under_lines']})"}
     if not changed:
@@ -1026,12 +1033,18 @@ class Loop:
                       conventions=kb.review_rules(c, ws, changed), base=self.upstream, stat=untrusted.wrap("diff", stat),
                       diff=untrusted.wrap("diff", clip(diff, c["review"]["diff_chars"])) + (
                           "\n(diff truncated: Read the remaining files listed in the stat)" if len(diff) > c["review"]["diff_chars"] else ""))
-        res, _ = self._llm(run, text, cwd=ws, step="review", budget_key="review", model=plan["model"],
-                           effort=c["effort"]["review"], schema=REVIEW_SCHEMA, lean=True, system=review_system(c),
-                           tools=c["review"]["tools"], timeout=c["loop"]["timeout_seconds"],
-                           stream_log=run.dir / f"review-{len(run['reviews'] or []) + 1}.log",
-                           env=agentenv.agent_env(c, self.environ))
-        findings = prove(res["findings"], c["review"]["block_on"], changed, lambda p: _in_checkout(ws, p))
+        def proven(fs):
+            return prove(fs, c["review"]["block_on"], changed, lambda p: _in_checkout(ws, p))
+        res, covered = (self._perspective_reviews(run, ws, text, plan, proven) if plan.get("perspectives")
+                        else (None, None))
+        if res is None:
+            if covered is not None:
+                log("review: no perspective answered: the general review runs instead")
+            res = self._review_call(run, ws, text, step="review", model=plan["model"], system=review_system(c),
+                                    log_name=f"review-{len(run['reviews'] or []) + 1}.log")
+        if covered is not None:
+            res = {**res, **covered}
+        findings = proven(res["findings"])  # a perspective's are proven already: prove keeps them as they are
         unmet = [x for x in res["criteria"] if not x["met"]]
         res = _stamped({**res, "findings": findings, "plan": plan, "risky": risky,
                         "pass": not report.blocking(findings, c["review"]["block_on"]) and not unmet})
@@ -1047,6 +1060,51 @@ class Loop:
             f"{len(findings) - len(block) - disputed} minor" + (f" ({unproven} unproven: {report.UNPROVEN})" if unproven else "")
             + (f", {disputed} disputed" if disputed else "") + ")")
         return res, block, unmet
+
+    def _review_call(self, run, ws, text, *, step, model, system, log_name):
+        """One lean review call (the general review or a perspective): REVIEW_SCHEMA, budget_usd.review."""
+        c = self.cfg
+        return self._llm(run, text, cwd=ws, step=step, budget_key="review", model=model, effort=c["effort"]["review"],
+                         schema=REVIEW_SCHEMA, lean=True, system=system, tools=c["review"]["tools"],
+                         timeout=c["loop"]["timeout_seconds"], stream_log=run.dir / log_name,
+                         env=agentenv.agent_env(c, self.environ))[0]
+
+    def _perspective_reviews(self, run, ws, text, plan, proven):
+        """One review call per perspective of the plan (perspectives.step, its model, its focus in the system prompt),
+        each answer's findings proven (proven(findings): loop.prove) then capped (perspectives.cap), all merged
+        (perspectives.merge). Returns (answer or None when none answered, {perspectives: [{name, model, files,
+        findings, dropped}], not_covered: [{name, reason}]}). A failed call or an answer without the schema's lists
+        is not covered; a spend cap and Injected stop the review."""
+        c = self.cfg
+        rnd = len(run["reviews"] or []) + 1
+        answers, ran, missed = [], [], []
+
+        def not_covered(name, step, reason):
+            missed.append({"name": name, "reason": reason})
+            log(f"{step}: not covered ({reason})")
+
+        for p in plan["perspectives"]:
+            step = perspectives.step(p["name"])
+            try:
+                res = self._review_call(run, ws, text, step=step, model=p["model"],
+                                        system=review_system(c, perspectives.focus(p["prompt"], ws)),
+                                        log_name=f"review-{rnd}-{p['name']}.log")
+            except spend.CapReached:
+                raise
+            except (RuntimeError, ValueError) as e:
+                not_covered(p["name"], step, one_line(str(e))[:300])
+                continue
+            if not perspectives.valid(res):
+                not_covered(p["name"], step, "no findings or criteria in the answer")
+                continue
+            self._injected(run, step, res)
+            kept, dropped = perspectives.cap(proven(res["findings"]), c["review"]["block_on"])
+            answers.append((p["name"], {**res, "findings": kept}))
+            ran.append({"name": p["name"], "model": p["model"], "files": p["files"], "findings": len(res["findings"]),
+                        "dropped": dropped})
+            log(f"{step}: {plural(len(res['findings']), 'finding')}" + (f" ({dropped} past the cap dropped)" if dropped else ""))
+        covered = {"perspectives": ran, "not_covered": missed}
+        return (perspectives.merge(answers) if answers else None), covered
 
     def _verify(self, run, ws, findings, rng):
         """findings with `verify` {verdict, reason, note} on each blocking one of the review model (not by script):
@@ -1570,6 +1628,7 @@ class Loop:
             parts += ["## Automated review", "",
                       f"{'Passed' if last.get('pass') else 'Not passed'} after {len(reviews)} round(s)"
                       + (f", reviewed by {plan['model']} ({plan['reason']})." if plan else ".")]
+            parts += perspectives.pr_lines(last)
             parts += [f"- [x] {x['criterion']}" if x["met"] else f"- [ ] {x['criterion']}" for x in last["criteria"]]
             if last.get("risky"):
                 parts += ["", "Risky patterns checked:"] + [f"- `{riskscan.location(m)}` {m['pattern']}" for m in last["risky"]]
@@ -1581,7 +1640,7 @@ class Loop:
                 parts += ["", report.disputed_md(report.disputed_all(reviews))]
             if minor:
                 parts += ["", "Minor findings left for you:"] + [
-                    f"- `{report.finding_at(f)}`: {f['issue']}" + (f" (unproven {f['unproven']}: {report.UNPROVEN})" if f.get("unproven") else "")
+                    f"- {perspectives.tag(f)}`{report.finding_at(f)}`: {f['issue']}" + (f" (unproven {f['unproven']}: {report.UNPROVEN})" if f.get("unproven") else "")
                     for f in minor]
             parts.append("")
         concerns = [*(impl.get("concerns") or []),
