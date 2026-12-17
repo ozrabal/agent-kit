@@ -132,6 +132,46 @@ the PR (`## Evidence` starts with one line per check, `## Gates` has `Checks: N 
 Done `checks proven` or Not verified `check ... not proven`), `agent-kit log` (`## checks`), `report`
 (`chk`, `chk_fail`: the last round) and `doctor` (`checks`: warns on unproven checks of the last week).
 
+### Markdown backlog (`tracker.type: markdown`)
+
+Tickets can come from one Markdown file instead of GitHub issues (`agent-kit init --tracker markdown` writes a
+template). PRs, checks and merges stay on GitHub, so a run still needs `gh` and the network (no offline mode). The file (`tracker.file`, default `BACKLOG.md`) is read from
+`origin/<base>`, so only committed, pushed items count: whoever may push there is trusted (no author check).
+One item:
+
+```markdown
+## BL-2: Remove a task
+Status: ready
+Priority: 1
+Where: `todo/store.py`
+Blocked by: BL-1
+
+Add `remove(id)`. Check: `python3 -m unittest tests.test_store`
+
+### Done when
+- [ ] removes a task
+
+### Notes
+**agent-kit** 2026-12-16T10:00:00Z
+> a question or needs-human note, quoted
+```
+
+- The ID is `<prefix>-<n>`; `n` is the item's number (`#n` in the run log, `--keys` takes the ID or `#n`), so
+  numbers must be unique across prefixes (`BL-1` and `UX-1` clash; doctor and the loop refuse the file).
+- `Status`: `todo`, `ready` (may be picked), `wip`, `needs_human`, `refine` or `done`. Ready items go by
+  `Priority` (lower first, none last), then number. `Blocked by` lists IDs; `Where` heads the ticket body.
+- `Done when` is the acceptance criteria section (the refine check reads it); `Check:` lines work as above.
+- Status moves, notes (questions, needs-human comments, refine proposals), refined bodies and split items
+  are local while a ticket runs, in `.agent/runs/backlog-status.json`, over the file. When the PR opens, the
+  ticket branch commits the item with its final status (`done`, or `needs_human` for a draft) and its notes,
+  so merging the PR marks it done; the local entry is dropped once the base says `done`. To answer a
+  question, add a note to the item and push it to the base.
+- Sessions may not edit the file (it is added to `guard.protected`); only the loop's own ship commit passes
+  the protected-files check. `doctor` (`backlog`) lists format problems (the loop refuses a file that has any)
+  and what is only local: it warns on items done here but not in the file (a merged draft PR shipped
+  `needs_human`: set `Status: done` and push) and on split items whose number a pushed item took (kept
+  locally, give them a free number), and counts changed items, uncommitted split items and local notes.
+
 ### Done / Not done / Needs you
 
 Every `agent-kit run` ends (also after `--wait` exits, a give-up or a cap) with one block for the tickets it
@@ -666,7 +706,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 ## Config (`.agent/config.json`)
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
-`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
+`gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
@@ -866,6 +906,7 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 
 ## Extending
 
-- Another tracker: add a class with the `GitHub` interface in `agentkit/tracker.py`.
+- Another tracker: subclass `Tracker` in `agentkit/tracker.py` (issue operations; PR operations stay on its
+  `forge`, a `GitHubForge`) and add it to `make()`.
 - Another language's symbols/imports: add regexes to `SYM` / `imports()` in `agentkit/kb.py`.
 - Prompts: `prompts/*.md` (`$placeholders`).

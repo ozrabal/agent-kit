@@ -6,7 +6,8 @@ from .util import main_root, read_json
 
 DEFAULTS = {
     "tracker": {
-        "type": "github",
+        "type": "github",  # github | markdown (tickets from `file` on the base branch, PRs still on GitHub)
+        "file": "BACKLOG.md",
         "labels": {"ready": "ready-for-agent", "wip": "in-progress", "done": "done", "needs_human": "needs-human",
                    "refine": "needs-refinement"},
         "blocked_by_heading": "blocked by",
@@ -218,6 +219,8 @@ def load(cwd=None):
     cfg = _merge(copy.deepcopy(DEFAULTS), user)
     if isinstance(user, dict):
         cfg["guard"] = guard_block(user.get("guard"))
+    if cfg["tracker"]["type"] == "markdown" and cfg["tracker"]["file"] not in cfg["guard"]["protected"]:
+        cfg["guard"]["protected"].append(cfg["tracker"]["file"])  # only the loop writes the backlog (ship_item)
     cfg["_root"] = str(root)
     cfg["_configured"] = bool(user)
     return cfg

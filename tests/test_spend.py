@@ -11,11 +11,13 @@ from contextlib import redirect_stderr
 from unittest import mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import doctor, kb, llm, report, spend  # noqa: E402
 from agentkit.config import DEFAULTS, runs_dir  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 def config(**over):
@@ -312,7 +314,7 @@ class TicketFlow(unittest.TestCase):
 
     def run_ticket(self):
         issue = {"number": 7, "title": "Ticket 7", "body": "Do x.", "labels": ["in-progress"], "state": "OPEN"}
-        tracker = type("T", (), {"get": lambda self, n: issue, "set_status": lambda self, *a: None})()
+        tracker = type("T", (FakeTrackerBase,), {"get": lambda self, n: issue, "set_status": lambda self, *a: None})()
         lp = Loop(self.cfg, claude=self.claude, tracker=tracker, environ={"PATH": "/usr/bin:/bin"})
         lp._ship = lambda run, ws, issue, impl, failure: self.shipped.append(failure) or True
         lp.do_ticket({**issue, "key": "#7", "blocked_by": []})

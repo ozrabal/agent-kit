@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import report, scope  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run, undone_reason  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 def ok(spec, key, number=1):
@@ -88,7 +89,7 @@ class Why(unittest.TestCase):
 BODY = "## Acceptance criteria\n\n- works\n"
 
 
-class KeyTracker:
+class KeyTracker(FakeTrackerBase):
     """Issues titled '<key> ...'; ready unless given labels; blockers as {number: [numbers]}."""
 
     def __init__(self, keys, labels=None, blockers=None, closed=()):

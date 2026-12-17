@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, tracker, trust
+from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, tracker, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -76,6 +76,37 @@ def check_labels(ctx):
     return [result("labels", not missing, "create the missing labels: " + ", ".join(missing))]
 
 
+def check_backlog(ctx):
+    """tracker.type markdown: the backlog file on the base branch parses clean (backlog.problems); counts by status
+    and the local changes not yet in the file."""
+    if ctx.cfg["tracker"]["type"] != "markdown":
+        return []
+    md = tracker.Markdown(ctx.cfg, run=ctx.run)
+    b, f = ctx.cfg["branch"], ctx.cfg["tracker"]["file"]
+    try:
+        text = md.base_text()
+    except (RuntimeError, OSError) as e:
+        return [result("backlog", False, str(e)[:300])]
+    bad = backlog.problems(text)
+    if bad:
+        return [result("backlog", False, f"{f} on {b['remote']}/{b['base']}: " + "; ".join(bad[:10])
+                       + (f" (+{len(bad) - 10} more)" if len(bad) > 10 else ""))]
+    items = backlog.parse(text)
+    counts = [f"{sum(i['status'] == s for i in items)} {s}" for s in backlog.STATUSES
+              if any(i["status"] == s for i in items)]
+    note = f"{f} on {b['remote']}/{b['base']}: {plural(len(items), 'item')} ({', '.join(counts)})"
+    lc = md.local_changes()
+    act = ([f"done here but not in the file: {', '.join(lc['done_not_in_file'])} (set Status: done and push)"]
+           if lc["done_not_in_file"] else [])
+    act += ([f"split items clash with pushed ones: {', '.join(lc['clashes'])} (give them a free number)"]
+            if lc["clashes"] else [])
+    local = [f"{plural(len(lc['changed']), 'item')} changed locally"] if lc["changed"] else []
+    local += [f"split items not in the file yet: {', '.join(lc['added'])} (commit them)"] if lc["added"] else []
+    local += [f"{plural(lc['notes_not_in_file'], 'note')} only local"] if lc["notes_not_in_file"] else []
+    text = "; ".join([note, *act, *local])
+    return [warning("backlog", text) if act else info("backlog", text)]
+
+
 def check_base_branch(ctx):
     remote, base = ctx.cfg["branch"]["remote"], ctx.cfg["branch"]["base"]
     r = ctx.run(["git", "ls-remote", "--heads", remote, base], cwd=ctx.cfg["_root"], check=False)
@@ -84,12 +115,11 @@ def check_base_branch(ctx):
 
 
 def check_branch_protection(ctx):
-    """What guards merges into branch.base; merge.policy auto refuses a base without required checks."""
-    if ctx.cfg["tracker"]["type"] != "github":
-        return []
+    """What guards merges into branch.base; merge.policy auto refuses a base without required checks. PRs are on
+    GitHub whatever the tracker."""
     base, mg = ctx.cfg["branch"]["base"], ctx.cfg["merge"]
     try:
-        p = tracker.GitHub(ctx.cfg, run=ctx.run).base_protection(base)
+        p = tracker.GitHubForge(ctx.cfg, run=ctx.run).base_protection(base)
     except (RuntimeError, OSError) as e:  # gh missing or failing: a warning, not a crash
         return [warning("branch protection", f"cannot read the protection of {base}: {str(e)[:200]}")]
     if p["required_checks"]:
@@ -443,7 +473,7 @@ def check_needs_you(ctx):
                                  + "; `agent-kit status` has the links")]
 
 
-CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_base_branch, check_branch_protection,
+CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_review_patterns, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]

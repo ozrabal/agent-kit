@@ -18,6 +18,7 @@ def main(argv=None):
     p = sub.add_parser("init", help="detect stack, write .agent/config.json, seed .knowledge/")
     p.add_argument("--force", action="store_true")
     p.add_argument("--claude-md", action="store_true", help="add a short KB section to CLAUDE.md")
+    p.add_argument("--tracker", choices=["github", "markdown"], help="ticket source (markdown also writes BACKLOG.md)")
 
     p = sub.add_parser("run", help="run the ticket loop")
     p.add_argument("--ticket", type=int, help="run this issue number only")
@@ -96,7 +97,7 @@ def main(argv=None):
         return code
     if a.cmd == "init":
         from .init import init
-        return init(force=a.force, claude_md=a.claude_md)
+        return init(force=a.force, claude_md=a.claude_md, tracker=a.tracker)
 
     cfg = config.load()
     here = repo_root()  # current checkout (may be a worktree)

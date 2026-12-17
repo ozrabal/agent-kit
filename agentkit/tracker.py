@@ -1,15 +1,16 @@
-"""Issue tracker adapter. Only GitHub for now; the loop talks to this interface:
-issues(), get(n), key(issue), blockers(issue), is_done(issue), candidates(),
-set_status(n, old, new), remove_label(n, status), close(n, reason), create_issue(title, body, labels), issue_comments(n),
-issue_comment(n, body), edit_body(n, body), find_pr(branch), pr_body(ref), open_pr_files(), create_pr(...), pr_state(ref),
-pr_review_comments(pr), pr_checks(pr), failed_log(run_id), reply(pr, comment_id, body), comment(pr, body).
+"""Issue trackers and the PR host. The loop reads tickets from a Tracker (GitHub issues, or a Markdown backlog
+file) and runs pull requests on its forge (tracker.forge, GitHubForge over gh), so the two are independent.
 """
 import json
 import re
+import time
+from abc import ABC, abstractmethod
+from pathlib import Path
 from urllib.parse import quote
 
-from . import trust
-from .util import log, out, sh
+from . import backlog, config, trust
+from .parallel import flock
+from .util import log, out, read_json, sh, write_json
 
 ISSUE_FIELDS = "number,title,labels,state,body,updatedAt,url"
 TRUST_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){owner{login} "
@@ -19,182 +20,90 @@ TRUST_QUERY = ("query($owner:String!,$name:String!,$n:Int!){repository(owner:$ow
                "userContentEdits(first:100){nodes{editedAt editor{login}}}}}}")  # timeline oldest first, edits newest first
 
 
-class GitHub:
-    def __init__(self, cfg, run=sh):
+class Tracker(ABC):
+    """Where tickets come from and where their status goes (labels, comments). PR operations are on a forge:
+    `tracker.forge` (GitHub is its own; Loop falls back to the tracker itself for test fakes without one)."""
+
+    def __init__(self, cfg):
         self.cfg = cfg
-        self.run = run  # tests pass a fake gh runner
         self.t = cfg["tracker"]
         self.root = cfg["_root"]
-        self._cache = None
-        self._trust = {}  # (number, updatedAt) -> reason or None: one check per issue version per run
-        self._assoc = {}  # login -> association from the collaborator permission
-        self._pr_files = None  # open PRs and their files, until the issue list is refreshed
-
-    def _gh(self, *args, check=True, input=None):
-        return self.run(["gh", *args], cwd=self.root, check=check, input=input)
-
-    # --- issues -----------------------------------------------------------
-    def issues(self, refresh=False):
-        if self._cache is None or refresh:
-            self._pr_files = None
-            raw = self._gh("issue", "list", "--state", "all", "--limit", "1000",
-                           "--json", ISSUE_FIELDS).stdout
-            self._cache = {}
-            for i in json.loads(raw):
-                i["labels"] = [l["name"] for l in i["labels"]]
-                self._cache[i["number"]] = i
-        return self._cache
-
-    def get(self, n):
-        i = self.issues().get(n)
-        if i is None:
-            raw = self._gh("issue", "view", str(n), "--json", ISSUE_FIELDS).stdout
-            i = json.loads(raw)
-            i["labels"] = [l["name"] for l in i["labels"]]
-            self._cache[n] = i
-        return i
 
     def key(self, issue):
         m = re.match(self.t["key_pattern"], issue["title"])
         return m.group(1) if m else f"#{issue['number']}"
 
-    def blockers(self, issue):
-        body = issue.get("body") or ""
-        head = re.compile(r"(?im)^#{1,6}\s*" + re.escape(self.t["blocked_by_heading"]) + r"\b.*$")
-        m = head.search(body)
-        if not m:
-            return []
-        rest = body[m.end():]
-        nxt = re.search(r"(?m)^#{1,6}\s", rest)
-        section = rest[: nxt.start()] if nxt else rest
-        nums = re.findall(r"(?:#|/issues/)(\d+)\b", section)
-        return sorted({int(x) for x in nums if int(x) != issue["number"]})
-
-    def is_done(self, issue):
-        if self.t["labels"]["done"] in issue["labels"]:
-            return True
-        return self.t["closed_counts_as_done"] and issue["state"] == "CLOSED"
-
-    def candidates(self):
-        """Ready, open issues in number order, each annotated with unmet blockers and `untrusted` (why the
-        ticket may not be taken, see trust.py; None when it may)."""
-        ready = self.t["labels"]["ready"]
-        res = []
-        for n in sorted(self.issues()):
-            i = self.issues()[n]
-            if i["state"] != "OPEN" or ready not in i["labels"]:
-                continue
-            bl = self.blockers(i)
-            unmet = [b for b in bl if not self.is_done(self.get(b))]
-            res.append({**i, "key": self.key(i), "blocked_by": bl, "unmet": unmet, "untrusted": self.untrusted(i)})
-        return res
-
-    # --- trust: who wrote and who labelled the ticket ------------------------
-    def untrusted(self, issue):
-        """Why this ready issue may not be taken (trust.verdict), None when it may or tracker.trusted_authors_only
-        is false. Checked once per issue version (updatedAt; not cached without one); a failed check fails closed."""
-        if not self.t["trusted_authors_only"]:
-            return None
-        k = (issue["number"], issue.get("updatedAt"))
-        if k in self._trust:
-            return self._trust[k]
-        try:
-            why = trust.verdict(self.trust_facts(issue["number"]), self.cfg["pr"]["trusted_associations"],
-                                self.t["labels"]["ready"])
-        except (RuntimeError, ValueError, KeyError, TypeError) as e:  # gh failure or an unexpected answer
-            log(f"trust: #{issue['number']} check failed: {type(e).__name__}: {str(e)[:300]}")
-            why = trust.FAILED
-        if k[1]:
-            self._trust[k] = why
-        return why
-
-    def trust_facts(self, n):
-        """trust.py facts for issue n: one GraphQL call, plus one permission call per other label actor, editor
-        or renamer (per run)."""
-        raw = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"n={n}",
-                       "-f", f"query={TRUST_QUERY}").stdout
-        repo = json.loads(raw)["data"]["repository"]
-        i, owner = repo["issue"], repo["owner"]["login"]
-        author, assoc = (i.get("author") or {}).get("login"), i.get("authorAssociation")
-
-        def of(login):
-            return assoc if login and login == author else self.association(login, owner)
-
-        events = i["timelineItems"]["nodes"]
-        labelled = [{"label": e["label"]["name"], "actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]}
-                    for e in events if e.get("label")]
-        renames = [{"actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]} for e in events if not e.get("label")]
-        edits = [{"editor": (e.get("editor") or {}).get("login"), "at": e["editedAt"]} for e in i["userContentEdits"]["nodes"]]
-        return {"author": author, "association": assoc,
-                "labelled": [{**e, "association": of(e["actor"])} for e in labelled],
-                "edits": [{**e, "association": of(e["editor"])} for e in edits],
-                "renames": [{**e, "association": of(e["actor"])} for e in renames]}
-
-    def association(self, login, owner):
-        """A user's association from the repo collaborator permission (trust.actor_association); NONE for a
-        deleted account or a user the API does not know (HTTP 404). Any other failure raises (RuntimeError,
-        ValueError): a network or auth error must not make a maintainer look untrusted."""
-        if not login:
-            return "NONE"
-        if login not in self._assoc:
-            r = self._gh("api", f"repos/{{owner}}/{{repo}}/collaborators/{quote(login)}/permission", check=False)
-            ans = json.loads(r.stdout or "null") or {}
-            if r.returncode and str(ans.get("status")) != "404":
-                raise RuntimeError(f"permission of {login}: gh exit {r.returncode}: {(r.stderr or r.stdout)[:300]}")
-            self._assoc[login] = trust.actor_association(login, owner, ans.get("permission"))
-        return self._assoc[login]
-
     def wip(self):
         lab = self.t["labels"]["wip"]
         return [i for i in self.issues().values() if lab in i["labels"]]
 
+    def untrusted(self, issue):
+        """Why this ready ticket may not be taken; None when it may."""
+        return None
+
+    def pr_ref(self, issue):
+        """The PR body's first line: what the PR is for (GitHub closes the issue on merge)."""
+        return f"Closes #{issue['number']}"
+
+    shipped_file = None  # a repo file the ticket branch updates for the ticket (ship_text), or None
+
+    @abstractmethod
+    def issues(self, refresh=False):
+        """{number: issue}; issue = {number, title, labels, state OPEN|CLOSED, body, updatedAt, url}."""
+
+    @abstractmethod
+    def get(self, n): ...
+
+    @abstractmethod
+    def blockers(self, issue):
+        """Numbers of the issues this one is blocked by."""
+
+    @abstractmethod
+    def is_done(self, issue): ...
+
+    @abstractmethod
+    def candidates(self):
+        """Ready, open issues in pick order, each with key, blocked_by, unmet and untrusted."""
+
+    @abstractmethod
     def set_status(self, n, old, new):
-        labels = self.t["labels"]
-        args = ["issue", "edit", str(n), "--add-label", labels[new]]
-        if old and labels[old] in self.get(n)["labels"]:
-            args += ["--remove-label", labels[old]]
-        self._gh(*args)
-        i = self.get(n)
-        i["labels"] = [l for l in i["labels"] if not old or l != labels[old]] + [labels[new]]
+        """Move from status old (None: keep others) to new; statuses are the tracker.labels keys."""
 
-    def remove_label(self, n, status):
-        lab = self.t["labels"][status]
-        if lab in self.get(n)["labels"]:
-            self._gh("issue", "edit", str(n), "--remove-label", lab)
-            self.get(n)["labels"].remove(lab)
+    @abstractmethod
+    def remove_label(self, n, status): ...
 
-    def close(self, n, reason="completed"):
-        if self.get(n)["state"] == "OPEN":
-            self._gh("issue", "close", str(n), "--reason", reason, check=False)
-            self.get(n)["state"] = "CLOSED"
+    @abstractmethod
+    def close(self, n, reason="completed"): ...
 
-    # --- issue writes (refine) ----------------------------------------------
-    def create_issue(self, title, body, labels=()):
-        """Create an issue (body on stdin); returns its number from the URL gh prints last."""
-        args = ["issue", "create", "--title", title, "--body-file", "-"]
-        for l in labels:
-            args += ["--label", l]
-        url = self._gh(*args, input=body).stdout.strip().splitlines()[-1]
-        n = int(url.rstrip("/").rsplit("/", 1)[-1])
-        if self._cache is not None:  # else the next issues() call loads it
-            self._cache[n] = {"number": n, "title": title, "body": body, "labels": list(labels), "state": "OPEN"}
-        return n
+    @abstractmethod
+    def create_issue(self, title, body, labels=()): ...
 
+    @abstractmethod
     def issue_comments(self, n):
         """[{author, association, body, created_at}] in posting order."""
-        raw = json.loads(self._gh("issue", "view", str(n), "--json", "comments").stdout)
-        return [{"author": (c.get("author") or {}).get("login"), "association": c.get("authorAssociation"),
-                 "body": c.get("body") or "", "created_at": c.get("createdAt")} for c in raw.get("comments") or []]
 
-    def issue_comment(self, n, body):
-        """Post a comment; its URL (gh prints it), or None."""
-        return _printed_url(self._gh("issue", "comment", str(n), "--body-file", "-", input=body).stdout)
+    @abstractmethod
+    def issue_comment(self, n, body): ...
 
-    def edit_body(self, n, body):
-        self._gh("issue", "edit", str(n), "--body-file", "-", input=body)
-        self.get(n)["body"] = body
+    @abstractmethod
+    def edit_body(self, n, body): ...
 
-    # --- pull requests ----------------------------------------------------
+
+class GitHubForge:
+    """Pull requests, checks and merges on GitHub through gh."""
+
+    def __init__(self, cfg, run=sh):
+        self.cfg = cfg
+        self.run = run  # tests pass a fake gh runner
+        self.root = cfg["_root"]
+        self._pr_files = None  # open PRs and their files, until refresh() (the issue list is refreshed)
+
+    def _gh(self, *args, check=True, input=None):
+        return self.run(["gh", *args], cwd=self.root, check=check, input=input)
+
+    def refresh(self):
+        self._pr_files = None
+
     def find_pr(self, branch):
         raw = self._gh("pr", "list", "--head", branch, "--state", "all",
                        "--json", "number,state,url,isDraft").stdout
@@ -337,6 +246,174 @@ class GitHub:
         return _printed_url(self._gh("pr", "comment", str(pr_number(pr)), "--body", body).stdout)
 
 
+class GitHub(GitHubForge, Tracker):
+    """GitHub issues as tickets; also its own forge (PR operations)."""
+
+    def __init__(self, cfg, run=sh):
+        GitHubForge.__init__(self, cfg, run)
+        self.t = cfg["tracker"]
+        self._cache = None
+        self._trust = {}  # (number, updatedAt) -> reason or None: one check per issue version per run
+        self._assoc = {}  # login -> association from the collaborator permission
+
+    @property
+    def forge(self):
+        return self
+
+    # --- issues -----------------------------------------------------------
+    def issues(self, refresh=False):
+        if self._cache is None or refresh:
+            self.refresh()
+            raw = self._gh("issue", "list", "--state", "all", "--limit", "1000",
+                           "--json", ISSUE_FIELDS).stdout
+            self._cache = {}
+            for i in json.loads(raw):
+                i["labels"] = [l["name"] for l in i["labels"]]
+                self._cache[i["number"]] = i
+        return self._cache
+
+    def get(self, n):
+        i = self.issues().get(n)
+        if i is None:
+            raw = self._gh("issue", "view", str(n), "--json", ISSUE_FIELDS).stdout
+            i = json.loads(raw)
+            i["labels"] = [l["name"] for l in i["labels"]]
+            self._cache[n] = i
+        return i
+
+    def blockers(self, issue):
+        body = issue.get("body") or ""
+        head = re.compile(r"(?im)^#{1,6}\s*" + re.escape(self.t["blocked_by_heading"]) + r"\b.*$")
+        m = head.search(body)
+        if not m:
+            return []
+        rest = body[m.end():]
+        nxt = re.search(r"(?m)^#{1,6}\s", rest)
+        section = rest[: nxt.start()] if nxt else rest
+        nums = re.findall(r"(?:#|/issues/)(\d+)\b", section)
+        return sorted({int(x) for x in nums if int(x) != issue["number"]})
+
+    def is_done(self, issue):
+        if self.t["labels"]["done"] in issue["labels"]:
+            return True
+        return self.t["closed_counts_as_done"] and issue["state"] == "CLOSED"
+
+    def candidates(self):
+        """Ready, open issues in number order, each annotated with unmet blockers and `untrusted` (why the
+        ticket may not be taken, see trust.py; None when it may)."""
+        ready = self.t["labels"]["ready"]
+        res = []
+        for n in sorted(self.issues()):
+            i = self.issues()[n]
+            if i["state"] != "OPEN" or ready not in i["labels"]:
+                continue
+            bl = self.blockers(i)
+            unmet = [b for b in bl if not self.is_done(self.get(b))]
+            res.append({**i, "key": self.key(i), "blocked_by": bl, "unmet": unmet, "untrusted": self.untrusted(i)})
+        return res
+
+    # --- trust: who wrote and who labelled the ticket ------------------------
+    def untrusted(self, issue):
+        """Why this ready issue may not be taken (trust.verdict), None when it may or tracker.trusted_authors_only
+        is false. Checked once per issue version (updatedAt; not cached without one); a failed check fails closed."""
+        if not self.t["trusted_authors_only"]:
+            return None
+        k = (issue["number"], issue.get("updatedAt"))
+        if k in self._trust:
+            return self._trust[k]
+        try:
+            why = trust.verdict(self.trust_facts(issue["number"]), self.cfg["pr"]["trusted_associations"],
+                                self.t["labels"]["ready"])
+        except (RuntimeError, ValueError, KeyError, TypeError) as e:  # gh failure or an unexpected answer
+            log(f"trust: #{issue['number']} check failed: {type(e).__name__}: {str(e)[:300]}")
+            why = trust.FAILED
+        if k[1]:
+            self._trust[k] = why
+        return why
+
+    def trust_facts(self, n):
+        """trust.py facts for issue n: one GraphQL call, plus one permission call per other label actor, editor
+        or renamer (per run)."""
+        raw = self._gh("api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"n={n}",
+                       "-f", f"query={TRUST_QUERY}").stdout
+        repo = json.loads(raw)["data"]["repository"]
+        i, owner = repo["issue"], repo["owner"]["login"]
+        author, assoc = (i.get("author") or {}).get("login"), i.get("authorAssociation")
+
+        def of(login):
+            return assoc if login and login == author else self.association(login, owner)
+
+        events = i["timelineItems"]["nodes"]
+        labelled = [{"label": e["label"]["name"], "actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]}
+                    for e in events if e.get("label")]
+        renames = [{"actor": (e.get("actor") or {}).get("login"), "at": e["createdAt"]} for e in events if not e.get("label")]
+        edits = [{"editor": (e.get("editor") or {}).get("login"), "at": e["editedAt"]} for e in i["userContentEdits"]["nodes"]]
+        return {"author": author, "association": assoc,
+                "labelled": [{**e, "association": of(e["actor"])} for e in labelled],
+                "edits": [{**e, "association": of(e["editor"])} for e in edits],
+                "renames": [{**e, "association": of(e["actor"])} for e in renames]}
+
+    def association(self, login, owner):
+        """A user's association from the repo collaborator permission (trust.actor_association); NONE for a
+        deleted account or a user the API does not know (HTTP 404). Any other failure raises (RuntimeError,
+        ValueError): a network or auth error must not make a maintainer look untrusted."""
+        if not login:
+            return "NONE"
+        if login not in self._assoc:
+            r = self._gh("api", f"repos/{{owner}}/{{repo}}/collaborators/{quote(login)}/permission", check=False)
+            ans = json.loads(r.stdout or "null") or {}
+            if r.returncode and str(ans.get("status")) != "404":
+                raise RuntimeError(f"permission of {login}: gh exit {r.returncode}: {(r.stderr or r.stdout)[:300]}")
+            self._assoc[login] = trust.actor_association(login, owner, ans.get("permission"))
+        return self._assoc[login]
+
+    def set_status(self, n, old, new):
+        labels = self.t["labels"]
+        args = ["issue", "edit", str(n), "--add-label", labels[new]]
+        if old and labels[old] in self.get(n)["labels"]:
+            args += ["--remove-label", labels[old]]
+        self._gh(*args)
+        i = self.get(n)
+        i["labels"] = [l for l in i["labels"] if not old or l != labels[old]] + [labels[new]]
+
+    def remove_label(self, n, status):
+        lab = self.t["labels"][status]
+        if lab in self.get(n)["labels"]:
+            self._gh("issue", "edit", str(n), "--remove-label", lab)
+            self.get(n)["labels"].remove(lab)
+
+    def close(self, n, reason="completed"):
+        if self.get(n)["state"] == "OPEN":
+            self._gh("issue", "close", str(n), "--reason", reason, check=False)
+            self.get(n)["state"] = "CLOSED"
+
+    # --- issue writes (refine) ----------------------------------------------
+    def create_issue(self, title, body, labels=()):
+        """Create an issue (body on stdin); returns its number from the URL gh prints last."""
+        args = ["issue", "create", "--title", title, "--body-file", "-"]
+        for l in labels:
+            args += ["--label", l]
+        url = self._gh(*args, input=body).stdout.strip().splitlines()[-1]
+        n = int(url.rstrip("/").rsplit("/", 1)[-1])
+        if self._cache is not None:  # else the next issues() call loads it
+            self._cache[n] = {"number": n, "title": title, "body": body, "labels": list(labels), "state": "OPEN"}
+        return n
+
+    def issue_comments(self, n):
+        """[{author, association, body, created_at}] in posting order."""
+        raw = json.loads(self._gh("issue", "view", str(n), "--json", "comments").stdout)
+        return [{"author": (c.get("author") or {}).get("login"), "association": c.get("authorAssociation"),
+                 "body": c.get("body") or "", "created_at": c.get("createdAt")} for c in raw.get("comments") or []]
+
+    def issue_comment(self, n, body):
+        """Post a comment; its URL (gh prints it), or None."""
+        return _printed_url(self._gh("issue", "comment", str(n), "--body-file", "-", input=body).stdout)
+
+    def edit_body(self, n, body):
+        self._gh("issue", "edit", str(n), "--body-file", "-", input=body)
+        self.get(n)["body"] = body
+
+
 def _printed_url(stdout):
     last = (stdout or "").strip().splitlines()[-1:] or [""]
     return last[0] if last[0].startswith("http") else None
@@ -347,10 +424,204 @@ def pr_number(ref):
     return int(str(ref).rstrip("/").rsplit("/", 1)[-1])
 
 
+class Markdown(Tracker):
+    """Tickets from a Markdown backlog (backlog.py) read from <remote>/<base>:<tracker.file>, so only committed,
+    pushed items count (whoever can push is trusted). In-flight changes (status, edited body, notes, split items)
+    are local, in runs/backlog-status.json, over the file until the base shows the item done; the ticket branch
+    commits the item's final status (ship_item), so merging the PR marks it done. PRs go to GitHub (forge)."""
+
+    def __init__(self, cfg, run=sh, forge=None):
+        super().__init__(cfg)
+        self.run = run
+        self.forge = forge or GitHubForge(cfg, run)
+        self._cache = None
+
+    @property
+    def shipped_file(self):
+        return self.t["file"]
+
+    def pr_ref(self, issue):
+        return f"Backlog item {issue['id']} ({self.t['file']})"  # never "Closes #n": that would close a GitHub issue
+
+    def ship_text(self, text, n, failure):
+        """text (the branch's backlog) with item n's final status (done, needs_human on failure) and its local
+        body and notes; a local split item is appended first. Shipping twice changes nothing more."""
+        i = self.get(n)
+        ov = self._overlay()
+        if i["id"] not in {x["id"] for x in backlog.parse(text)}:
+            text = text.rstrip("\n") + "\n\n" + ov["added"].get(i["id"], f"## {i['title']}\n").rstrip("\n") + "\n"
+        o = ov["items"].get(i["id"]) or {}
+        if o.get("body"):
+            text = backlog.set_body(text, i["id"], o["body"])
+        have = next(x for x in backlog.parse(text) if x["id"] == i["id"])["notes"]
+        for note in o.get("notes") or []:
+            if note not in have:
+                text = backlog.add_note(text, i["id"], note["author"], note["at"], note["body"])
+        return backlog.set_status(text, i["id"], "needs_human" if failure else "done")
+
+    @property
+    def overlay_path(self):
+        return config.runs_dir(self.cfg) / "backlog-status.json"
+
+    def base_text(self):
+        """The backlog file on <remote>/<base>; RuntimeError when it is not there."""
+        b, f = self.cfg["branch"], self.t["file"]
+        r = self.run(["git", "show", f"{b['remote']}/{b['base']}:{f}"], cwd=self.root, check=False)
+        if r.returncode:
+            raise RuntimeError(f"{f} not found on {b['remote']}/{b['base']}: commit and push it "
+                               f"(git show: {(r.stderr or '').strip()[:200]})")
+        return r.stdout
+
+    def _overlay(self, change=None):
+        """The local overlay {items: {id: {status, body, notes}}, added: {id: item text}}; change(ov) edits it
+        under a lock (parallel children share it)."""
+        with flock(config.runs_dir(self.cfg) / "backlog-status.lock"):
+            ov = read_json(self.overlay_path, None) or {}
+            ov.setdefault("items", {})
+            ov.setdefault("added", {})
+            if change:
+                change(ov)
+                write_json(self.overlay_path, ov)
+        if change:
+            self._cache = None
+        return ov
+
+    def _items(self):
+        text = self.base_text()
+        bad = backlog.problems(text)
+        if bad:
+            raise RuntimeError(f"{self.t['file']}: " + "; ".join(bad) + " (agent-kit doctor lists them)")
+        items = backlog.parse(text)
+        base = {i["id"]: i for i in items}
+        done = {k for k, i in base.items() if i["status"] == "done"}
+        committed = {k for k, t in self._overlay()["added"].items()  # a split item someone committed as it was
+                     if k in base and backlog.parse(t)[0]["title"] == base[k]["title"]}
+        ov = self._overlay()
+        if done & set(ov["items"]) or committed:  # the base caught up: drop what is merged
+            def prune(o):
+                o["items"] = {k: v for k, v in o["items"].items() if k not in done}
+                o["added"] = {k: v for k, v in o["added"].items() if k not in committed}
+            ov = self._overlay(prune)
+        numbers = {i["number"] for i in items}
+        self._clashes = []
+        for k, t in ov["added"].items():
+            item = backlog.parse(t)[0]
+            if k in base or item["number"] in numbers:  # kept locally, never silently lost (doctor names it)
+                self._clashes.append(k)
+            else:
+                items.append(item)
+        self._base = base
+        return items, ov
+
+    def local_changes(self):
+        """What lives only in the local overlay (doctor): items changed, split items not committed, split items
+        whose ID or number a pushed item took, items done here (merged PR) but not in the file, notes not in it."""
+        self.issues()
+        ov = self._overlay()
+        local = ov["items"]
+        return {"changed": sorted(local), "added": sorted(k for k in ov["added"] if k not in self._clashes),
+                "clashes": sorted(self._clashes),
+                "done_not_in_file": sorted(k for k, o in local.items() if o.get("status") == "done"
+                                           and (self._base.get(k) or {}).get("status") != "done"),
+                "notes_not_in_file": sum(len(o.get("notes") or []) for o in local.values())}
+
+    def issues(self, refresh=False):
+        if self._cache is None or refresh:
+            self.forge.refresh()
+            items, ov = self._items()
+            numbers = {i["id"]: i["number"] for i in items}
+            labels, crit = self.t["labels"], self.cfg["refine"]["criteria_heading"]
+            self._cache = {}
+            for i in items:
+                o = ov["items"].get(i["id"]) or {}
+                st = o.get("status") or i["status"]
+                self._cache[i["number"]] = {
+                    "number": i["number"], "title": f"{i['id']}: {i['title']}", "id": i["id"], "status": st,
+                    "labels": [labels[st]] if st in labels else [], "state": "CLOSED" if st == "done" else "OPEN",
+                    "body": (f"Where: {i['where']}\n\n" if i["where"] else "")  # stale-ticket triage reads paths
+                    + backlog.loop_body(o.get("body") or i["body"], crit), "updatedAt": None,
+                    "url": f"{self.t['file']}#{i['id']}", "priority": i["priority"], "where": i["where"],
+                    "blockers": sorted({numbers[b] for b in i["blocked_by"] if b in numbers}),
+                    "notes": i["notes"] + (o.get("notes") or [])}
+        return self._cache
+
+    def get(self, n):
+        try:
+            return self.issues()[n]
+        except KeyError:
+            raise RuntimeError(f"{self.t['file']}: no item number {n}") from None
+
+    def blockers(self, issue):
+        return [b for b in issue["blockers"] if b != issue["number"]]
+
+    def is_done(self, issue):
+        return issue["status"] == "done"
+
+    def candidates(self):
+        """Ready items by priority (none last), then number."""
+        res = []
+        for i in self.issues().values():
+            if i["status"] != "ready":
+                continue
+            bl = self.blockers(i)
+            res.append({**i, "key": self.key(i), "blocked_by": bl,
+                        "unmet": [b for b in bl if not self.is_done(self.get(b))], "untrusted": None})
+        return sorted(res, key=lambda i: (i["priority"] is None, i["priority"] or 0, i["number"]))
+
+    def _set(self, n, **kv):
+        id_ = self.get(n)["id"]
+        self._overlay(lambda o: o["items"].setdefault(id_, {}).update(kv))
+
+    def set_status(self, n, old, new):
+        self._set(n, status=new)
+
+    def remove_label(self, n, status):
+        if self.get(n)["status"] == status:
+            self._set(n, status="todo")
+
+    def close(self, n, reason="completed"):
+        if self.get(n)["status"] != "done":
+            self._set(n, status="done")
+
+    def create_issue(self, title, body, labels=()):
+        """A new item (a refine split part), local until committed to the file; its number is the next free one."""
+        items = self.issues()
+        taken = [*items, *(backlog.parse(t)[0]["number"] for t in self._overlay()["added"].values())]
+        n = max(taken, default=0) + 1
+        first = next(iter(items.values()), None)
+        id_ = f"{first['id'].rsplit('-', 1)[0] if first else 'BL'}-{n}"
+        by_label = {v: k for k, v in self.t["labels"].items()}
+        st = next((by_label[l] for l in labels if l in by_label), "todo")
+        text = f"## {id_}: {title}\nStatus: {st}\n\n{backlog.stored_body(body, self.cfg['refine']['criteria_heading'])}"
+        self._overlay(lambda o: o["added"].__setitem__(id_, text))
+        return n
+
+    def issue_comments(self, n):
+        """The item's notes; all count as the owner's (the file is written by whoever may push, the rest by
+        agent-kit)."""
+        return [{"author": x["author"], "association": "OWNER", "body": x["body"], "created_at": x["at"]}
+                for x in self.get(n)["notes"]]
+
+    def issue_comment(self, n, body):
+        i = self.get(n)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        note = {"author": "agent-kit", "at": at, "body": body}
+        self._overlay(lambda o: o["items"].setdefault(i["id"], {}).setdefault("notes", []).append(note))
+        return i["url"]
+
+    def edit_body(self, n, body):
+        where = self.get(n)["where"]
+        if where and body.startswith(f"Where: {where}\n\n"):  # issues() adds it from the field
+            body = body[len(f"Where: {where}\n\n"):]
+        self._set(n, body=backlog.stored_body(body, self.cfg["refine"]["criteria_heading"]))
+
+
 def make(cfg):
     kind = cfg["tracker"]["type"]
     if kind == "github":
         return GitHub(cfg)
+    if kind == "markdown":
+        return Markdown(cfg)
     raise SystemExit(f"tracker type '{kind}' is not supported yet (add an adapter in agentkit/tracker.py)")
 
 
