@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, protect, report, retro, riskscan, scope, spend, summary, tdd, tracker, trust
+from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, notes, protect, report, retro, riskscan, scope, spend, summary, tdd, tracker, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -443,6 +443,16 @@ def check_inbox(ctx):
                           f"`agent-kit kb inbox`{tail}")]
 
 
+def check_notes(ctx):
+    """Notes `kb garden` would list (#63): expired, orphaned, stale, near-duplicate."""
+    found = kb.garden(ctx.cfg, ctx.cfg["_root"])
+    if not found:
+        return [result("notes", True)]
+    counts = [f"{n} {k}" for k, n in notes.counts(found)]
+    tail = " (--apply marks them superseded)" if any(notes.marks(f) for f in found) else " (re-check them, update `verified`)"
+    return [info("notes", ", ".join(counts) + ": `agent-kit kb garden`" + tail)]
+
+
 def check_kb_index(ctx):
     """The index home (#51): a failed last refresh, merged tickets whose index is not published yet."""
     cfg = ctx.cfg
@@ -476,7 +486,7 @@ def check_needs_you(ctx):
 CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
           check_gates, check_tdd, check_loop_modes, check_allow_bash, check_review_patterns, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
-          check_knowledge_base, check_kb_index, check_inbox, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
+          check_knowledge_base, check_kb_index, check_inbox, check_notes, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
 
 
 class Ctx:

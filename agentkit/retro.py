@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import hooks as hook_log
-from . import inbox, kb, llm, report
+from . import inbox, kb, llm, notes, report
 from .config import DEFAULTS, RETRO_COST_LOG, RETRO_LOG, runs_dir, unknown_keys
 from .kb import similar
 from .llm import cost_by_step
@@ -324,10 +324,10 @@ def _known_lessons(cfg, cwd):
     """The rules, gotchas and conventions the knowledge base already has, one line each. Inbox lessons are
     unreviewed, so they never go to the LLM: the duplicate checks skip them instead."""
     lines = [f"- {r['summary']} ({kb.where(r['paths'])})" for r in kb.load_rules(cfg, cwd)]
-    for name in ("gotchas.md", "conventions.md"):
+    for name in kb.NOTE_FILES:  # live notes only, without their lifecycle comment (#63)
         f = kb.kdir(cfg, cwd) / name
         if f.exists():
-            lines += [l for l in f.read_text().splitlines() if l.startswith("- ")]
+            lines += notes.live_bullets(f.read_text())
     return "\n".join(lines)
 
 
@@ -350,7 +350,7 @@ def _write(cfg, cwd, res):
     if cfg["kb"]["inbox"]:
         return _to_inbox(cfg, cwd, res, redacted)
     d, kd = kb.kdir(cfg, cwd), cfg["kb"]["dir"]
-    write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd))
+    write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd, dead=True))
     lines, touched = ["", "## Proposed rules"], [f"{kd}/rules/{name}.md" for name, _ in write]
     for name, r in write:
         (d / "rules").mkdir(parents=True, exist_ok=True)
@@ -393,7 +393,7 @@ def _to_inbox(cfg, cwd, res, redacted):
     """kb.inbox: the (redacted) proposed rules and gotchas as inbox lessons (never in a context pack until
     promoted)."""
     kd = cfg["kb"]["dir"]
-    write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd) + _pending_rules(cfg, cwd))
+    write, skipped = plan_rules(res.get("rules") or [], kb.load_rules(cfg, cwd, dead=True) + _pending_rules(cfg, cwd))
     gotchas = [g for g in res.get("gotchas") or [] if str(g).strip()]
     items = [{"kind": "rule", "key": "retro", "step": "retro", "name": name, "paths": r.get("paths") or [],
               "summary": r["summary"], "text": r.get("text")} for name, r in write]

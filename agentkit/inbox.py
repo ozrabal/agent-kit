@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from . import kb
+from . import kb, notes
 from .agentenv import secret_like
 from .config import runs_dir
 from .util import append_jsonl, clip, log, one_line, plural, sh, slug, write_atomic
@@ -87,7 +87,8 @@ def _known(cfg, cwd):
     for name in KINDS.values():
         f = d / name
         if f.exists():
-            texts += [re.sub(r"\s*\([^()]*\)$", "", l[2:]) for l in f.read_text().splitlines() if l.startswith("- ")]
+            texts += [re.sub(r"\s*\([^()]*\)$", "", notes.split(l[2:])[0])
+                      for l in f.read_text().splitlines() if l.startswith("- ")]
     return texts + [x["text"] for x in pending(cfg, cwd)]
 
 
@@ -356,3 +357,4 @@ def overview(cfg, cwd, now=None):
 def oldest_text(o):
     """"oldest N days" (or "age unknown") for an overview."""
     return "age unknown" if o["oldest"] is None else f"oldest {plural(o['oldest'], 'day')}"
+

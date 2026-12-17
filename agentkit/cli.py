@@ -82,6 +82,9 @@ def main(argv=None):
     q.add_argument("--to", help="gotchas, conventions or rules/<name> (default: by the lesson's kind)")
     q = kbs.add_parser("reject", help="delete an inbox lesson (one commit if it was committed)")
     q.add_argument("file")
+    q = kbs.add_parser("garden", help="report expired, orphaned, stale and near-duplicate notes (changes nothing "
+                                      "without --apply)")
+    q.add_argument("--apply", action="store_true", help="mark what it lists (one commit)")
     kbs.add_parser("publish", help="open or update the one `chore(kb): refresh index` PR with the generated index "
                                    "(ticket PRs never commit it)")
 
@@ -136,6 +139,15 @@ def main(argv=None):
         elif a.kbcmd == "publish":
             from .loop import Loop
             return 1 if "error" in Loop(cfg).publish_index() else 0
+        elif a.kbcmd == "garden":
+            found = kb.garden(cfg, here)
+            from . import notes
+            print(notes.render_garden(found))
+            if a.apply and found:
+                try:
+                    print(kb.garden_apply(cfg, here, found))
+                except (ValueError, RuntimeError) as e:
+                    die(str(e))
         elif a.kbcmd == "stats":
             print(json.dumps(kb.stats(cfg, here), indent=2))
         elif a.kbcmd in ("inbox", "promote", "reject"):
