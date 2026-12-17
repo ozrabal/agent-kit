@@ -88,11 +88,11 @@ DEFAULTS = {
     },
     # escalate: model for the last gate-fix and the last review-fix round (null = models.implement)
     "models": {"implement": "sonnet", "review": "opus", "review_light": "sonnet", "summarize": "haiku",
-               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet"},
+               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet", "audit": "sonnet"},
     "effort": {"implement": None, "review": None, "summarize": "low", "retro": None},
     # per call (--max-budget-usd); ticket_max: a ticket's total (cost.jsonl), run_max: one `agent-kit run`'s total
     # (parallel children included); null = no cap. A call gets at most what is left; nothing left: needs_human
-    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5,
+    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5, "audit": 0.5,
                    "verify": 0.3, "ticket_max": 20, "run_max": None},
     # max_turns per step kind (implement, fix-gates, review, ...) or group (fix, answer): passed as --max-turns
     "limits": {"max_turns": {}},
@@ -183,6 +183,7 @@ def config_path(root):
 
 
 RETRO_LOG, RETRO_COST_LOG = "retro.jsonl", "retro-cost.jsonl"  # in runs_dir: one row per retro; its LLM calls
+AUDIT_LOG, AUDIT_COST_LOG = "audit.jsonl", "audit-cost.jsonl"  # in runs_dir: one row per audit; its LLM calls
 KB_LOG = "kb.jsonl"  # in runs_dir: one row per index refresh (after a merge) and per `kb publish`
 RUNS_LOG = "runs.jsonl"  # in runs_dir: one row per `agent-kit run` (start, end, exit, its Done / Not done / Needs you block)
 RETRIES_LOG = "retries.jsonl"  # in runs_dir: one row per gh error retried (or given up on) by `run --wait`

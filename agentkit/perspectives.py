@@ -35,11 +35,11 @@ def focus(prompt, root):
     return f.read_text()
 
 
-def cap(findings, block_on, most=OTHERS_MAX):
-    """(kept, dropped count): every finding with a severity in block_on, and at most `most` others, in order."""
+def cap(findings, block_on, most=OTHERS_MAX, key="severity"):
+    """(kept, dropped count): every finding whose `key` (severity) is in block_on, and at most `most` others, in order."""
     kept, others = [], 0
     for f in findings:
-        if f.get("severity") not in block_on:
+        if f.get(key) not in block_on:
             others += 1
             if others > most:
                 continue

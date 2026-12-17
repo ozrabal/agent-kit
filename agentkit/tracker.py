@@ -584,7 +584,8 @@ class Markdown(Tracker):
             self._set(n, status="done")
 
     def create_issue(self, title, body, labels=()):
-        """A new item (a refine split part), local until committed to the file; its number is the next free one."""
+        """A new item (a refine split part, an audit finding), local until committed to the file; its number is the
+        next free one. Field lines at the top of body (Where:, Priority:) go into the item's fields."""
         items = self.issues()
         taken = [*items, *(backlog.parse(t)[0]["number"] for t in self._overlay()["added"].values())]
         n = max(taken, default=0) + 1
@@ -592,7 +593,11 @@ class Markdown(Tracker):
         id_ = f"{first['id'].rsplit('-', 1)[0] if first else 'BL'}-{n}"
         by_label = {v: k for k, v in self.t["labels"].items()}
         st = next((by_label[l] for l in labels if l in by_label), "todo")
-        text = f"## {id_}: {title}\nStatus: {st}\n\n{backlog.stored_body(body, self.cfg['refine']['criteria_heading'])}"
+        lines = (body or "").splitlines()
+        k = next((j for j, line in enumerate(lines) if not backlog.FIELD.match(line)), len(lines))
+        fields = [line for line in lines[:k] if not line.lower().startswith("status")]  # Where:, Priority: of an audit item
+        rest = backlog.stored_body("\n".join(lines[k:]).lstrip("\n"), self.cfg["refine"]["criteria_heading"])
+        text = "\n".join([f"## {id_}: {title}", f"Status: {st}", *fields]) + f"\n\n{rest}"
         self._overlay(lambda o: o["added"].__setitem__(id_, text))
         return n
 

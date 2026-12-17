@@ -7,7 +7,7 @@ from . import hooks as hook_log
 from . import checks, inbox, kbhome, perspectives, spend, stages
 from .followup import poll_text
 from .llm import step_kind
-from .config import DEFAULTS, RETRIES_LOG, RETRO_LOG
+from .config import AUDIT_LOG, DEFAULTS, RETRIES_LOG, RETRO_LOG
 from .util import one_line, plural, read_json, read_jsonl
 
 TOKENS = ("in", "cache_r", "out")
@@ -238,6 +238,21 @@ def retro_line(runs_dir):
             f"{sum(len(r.get('rules') or []) for r in rows)} rules and {sum(r.get('gotchas') or 0 for r in rows)} "
             f"gotchas proposed; last {when} ({last.get('mode')}: {len(last.get('rules') or [])} rules, "
             f"{last.get('gotchas') or 0} gotchas, {last.get('config') or 0} config)")
+
+
+def audit_line(runs_dir):
+    """`agent-kit report` footer from .agent/runs/audit.jsonl (one row per `agent-kit audit`); "" before the first."""
+    rows = read_jsonl(Path(runs_dir) / AUDIT_LOG)
+    if not rows:
+        return ""
+    last = rows[-1]
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(last.get("ts") or 0))
+    notes = [x for x in ("dry run" if last.get("dry_run") else "",
+                         f"{last['not_covered']} not covered" if last.get("not_covered") else "") if x]
+    return (f"audit: {plural(len(rows), 'run')}, LLM ${sum(r.get('usd') or 0 for r in rows):.2f}, "
+            f"{plural(sum(r.get('created') or 0 for r in rows), 'ticket')} created, "
+            f"{plural(sum(r.get('duplicates') or 0 for r in rows), 'duplicate')} skipped; last {when}"
+            + (f" ({', '.join(notes)})" if notes else ""))
 
 
 def inbox_line(cfg, now=None):

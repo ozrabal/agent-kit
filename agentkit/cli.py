@@ -57,6 +57,11 @@ def main(argv=None):
     p.add_argument("--since", type=int, help="only runs with LLM calls at or after this unix timestamp")
     p.add_argument("--no-llm", action="store_true", help="print the aggregate only; no LLM call, nothing written")
 
+    p = sub.add_parser("audit", help="sweep the repo with the review perspectives; findings become tickets with the refine label")
+    p.add_argument("perspective", nargs="*", help="perspectives to run (default: all in review.perspectives)")
+    p.add_argument("--paths", nargs="+", default=[], help="only files at or under these paths")
+    p.add_argument("--dry-run", action="store_true", help="print the tickets; create none")
+
     p = sub.add_parser("hooks", help="install Claude Code hooks: scope guard, context at session start, file gates after edits, gates before stopping, stop-and-diagnose on repeated failed tool calls")
     p.add_argument("action", choices=["install", "uninstall"])
     p.add_argument("--user", action="store_true", help="~/.claude/settings.json instead of the repo's")
@@ -177,7 +182,8 @@ def main(argv=None):
         rep = report.collect(config.runs_dir(cfg), since=a.since)
         caps = report.caps_line(rep, cfg) if rep["rows"] else ""
         footer = "\n".join(x for x in (caps, report.retries_line(config.runs_dir(cfg), a.since),
-                                       report.retro_line(config.runs_dir(cfg)), report.inbox_line(cfg),
+                                       report.retro_line(config.runs_dir(cfg)), report.audit_line(config.runs_dir(cfg)),
+                                       report.inbox_line(cfg),
                                        report.kb_line(cfg)) if x)
         if a.json:
             rep["inbox"] = report.inbox_count(cfg)
@@ -190,6 +196,12 @@ def main(argv=None):
     if a.cmd == "retro":
         from . import retro
         code, text = retro.run(cfg, here, since=a.since, use_llm=not a.no_llm)
+        print(text)
+        return code
+
+    if a.cmd == "audit":
+        from . import audit
+        code, text = audit.run(cfg, here, names=a.perspective, paths=a.paths, dry=a.dry_run)
         print(text)
         return code
 

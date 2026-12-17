@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Raising one is a deliberate, visible change: say why in the PR (token use).
 CAPS = {
     "prompts/answer.md": 300,
+    "prompts/audit-system.md": 1300,
     "prompts/fix.md": 300,
     "prompts/implement-questions.md": 800,
     "prompts/implement.md": 1400,
