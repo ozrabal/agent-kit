@@ -239,9 +239,36 @@ def guard_block(user_guard):
     return g
 
 
+class ConfigError(RuntimeError):
+    """.agent/config.json has the wrong shape; a RuntimeError, so the CLI prints it as one line."""
+
+
+def _kind(v):
+    return {str: "a string", list: "a list", bool: "a boolean", int: "a number", float: "a number"}.get(type(v), "null")
+
+
+def shape_problems(user, defaults=None, prefix=""):
+    """Dotted paths whose value is not an object where DEFAULTS has one (`tracker: "github"`), with what it is."""
+    defaults = DEFAULTS if defaults is None else defaults
+    found = []
+    for k, v in user.items():
+        d = defaults.get(k)
+        if not isinstance(d, dict):
+            continue
+        if not isinstance(v, dict):
+            found.append(f"{prefix}{k} must be a JSON object (got {_kind(v)})")
+        elif d:  # an empty default (workspace.env) is a free-form map
+            found += shape_problems(v, d, f"{prefix}{k}.")
+    return found
+
+
 def load(cwd=None):
     root = main_root(cwd)
-    user = read_json(config_path(root), {})
+    path = config_path(root)
+    user = read_json(path, {})
+    bad = shape_problems(user) if isinstance(user, dict) else [f"the config must be a JSON object (got {_kind(user)})"]
+    if bad:
+        raise ConfigError(f"{path.relative_to(root)}: {'; '.join(bad)}")
     cfg = _merge(copy.deepcopy(DEFAULTS), user)
     if isinstance(user, dict):
         cfg["guard"] = guard_block(user.get("guard"))
