@@ -460,7 +460,7 @@ def _similar(old, new):
 
 
 def _llm_summaries(cfg, cwd, todo, cost_log, claude=None):
-    """claude: the loop's capped call (Loop._llm for the ticket), else llm.claude. A spend cap ends the batches."""
+    """claude: the loop's capped call (Loop._llm for the ticket), else llm.bound(cfg). A spend cap ends the batches."""
     k, done, batch, size, capped = cfg["kb"], {}, [], 0, False
 
     def flush():
@@ -469,7 +469,7 @@ def _llm_summaries(cfg, cwd, todo, cost_log, claude=None):
             return
         prompt = "Summarize each file below. Return one item per file, same paths.\n\n" + "\n\n".join(batch)
         try:
-            res, _ = (claude or llm.claude)(prompt, cwd=cwd, step="summarize", model=cfg["models"]["summarize"],
+            res, _ = (claude or llm.bound(cfg))(prompt, cwd=cwd, step="summarize", model=cfg["models"]["summarize"],
                                             effort=cfg["effort"]["summarize"], schema=SUM_SCHEMA, lean=True,
                                             system=SUM_SYSTEM, tools="", budget=cfg["budget_usd"]["summarize"],
                                             cost_log=cost_log, env=agent_env(cfg))

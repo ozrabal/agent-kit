@@ -125,6 +125,7 @@ def run(cfg, cwd, names=(), paths=(), dry=False, claude=None, tracker=None, file
     tr = tracker or trackers.make(cfg)
     issues = dict(tr.issues())  # dry runs read them too: duplicates are skipped either way
     label = cfg["tracker"]["labels"]["refine"]
+    call = claude or llm.bound(cfg)  # outside the try below: a bad runner.type is one config error
     lines, missed, made, dups, failed, unread = [], 0, [], 0, 0, {}
     for p in todo:
         name = p["name"]
@@ -133,7 +134,7 @@ def run(cfg, cwd, names=(), paths=(), dry=False, claude=None, tracker=None, file
             continue
         conf = next(x for x in persp if x["name"] == name)
         try:
-            res, _ = (claude or llm.claude)(
+            res, _ = call(
                 user_text(name, p["files"]), cwd=cwd, step=f"audit:{name}", model=conf.get("model") or cfg["models"]["audit"],
                 schema=SCHEMA, lean=True, system=system(perspectives.focus(conf.get("prompt") or name, cwd)),
                 tools="Read,Grep,Glob", budget=cfg["budget_usd"]["audit"], cost_log=cost_log, env=agent_env(cfg))

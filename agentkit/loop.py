@@ -264,14 +264,14 @@ def _claimed_text(c):
 
 
 class Loop:
-    def __init__(self, cfg, claude=llm.claude, tracker=None, forge=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
+    def __init__(self, cfg, claude=None, tracker=None, forge=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
                  user_settings=None):
         self.cfg = cfg
         self.user_settings = user_settings  # the user's Claude settings (None: ~/.claude/settings.json)
         self.sleep = sleep  # the poll and retry waits of `run --wait` (tests pass a recorder)
         self.scope_spec = keys if keys is not None else cfg["loop"].get("scope")  # `--keys` over loop.scope
         self.scope = scope.parse(self.scope_spec) if self.scope_spec is not None else None  # ValueError: malformed
-        self.claude = claude  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
+        self.claude = claude or llm.bound(cfg)  # tests pass a fake (and a fake tracker, and the command a parallel child runs)
         self.check_base = {}  # checks.prove base results ("<upstream sha> <cmd>") across review rounds
         self.environ = environ  # what sessions and gates start from (None: os.environ); secrets are removed
         self.run_start = None  # unix ts the `agent-kit run` started (the parent's, in a parallel child): run_max

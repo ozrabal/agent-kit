@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from agentkit import audit
-from agentkit.config import DEFAULTS
+from agentkit.config import DEFAULTS, ConfigError
 from fake_tracker import FakeTrackerBase
 
 
@@ -140,6 +140,11 @@ class Run(unittest.TestCase):
         rows = (self.root / ".agent/runs/audit.jsonl").read_text().splitlines()
         row = json.loads(rows[-1])
         self.assertEqual((row["usd"], row["created"], row["duplicates"], row["dry_run"]), (0.1, 1, 1, False))
+
+    def test_a_bad_runner_type_is_one_config_error_not_uncovered_perspectives(self):
+        self.cfg["runner"] = {"type": "ssh"}
+        with self.assertRaisesRegex(ConfigError, "runner.type 'ssh'"):
+            audit.run(self.cfg, self.root, tracker=Tracker({}), files=self.FILES)
 
     def test_dry_run_prints_tickets_and_creates_none(self):
         tr = Tracker()

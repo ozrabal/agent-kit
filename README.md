@@ -882,7 +882,11 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.plan_first`, `loop.size`, `loop.scope`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
-`hooks.*`.
+`hooks.*`, `runner.type`.
+
+`runner.type` (default `local`) says where `claude` sessions run; `local` is a subprocess on this
+machine. Every call (loop, audit, retro, summaries) uses it; cost rows, stream logs and denial counts
+stay the same for any runner. An unknown type is a config error.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule
 may open arbitrary commands):
@@ -1083,6 +1087,8 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 
 - Another tracker: subclass `Tracker` in `agentkit/tracker.py` (issue operations; PR operations stay on its
   `forge`, a `GitHubForge`) and add it to `make()`.
+- Another place to run `claude` (a container, a remote runner): subclass `Runner` in `agentkit/llm.py`
+  (`run(cmd, stdin, cwd, env, timeout, stream)` returns a `Result`) and add it to `RUNNERS`.
 - Another language's symbols/imports: add regexes to `SYM` / `imports()` in `agentkit/kb.py`.
 - A project step without forking: `loop.stages.add` (a command or a lean prompt after a named stage).
 - Prompts: `agentkit/prompts/*.md` (`$placeholders`), shipped as package data.

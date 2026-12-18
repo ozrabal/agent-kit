@@ -8,13 +8,17 @@ stream_log=<path> streams the session instead (stream-json): every event is
 written to that file and each tool call is printed as it happens. Same tokens,
 same result; only the output format differs.
 """
+import abc
+import functools
 import json
 import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from .agentenv import agent_env
+from .config import ConfigError
 from .util import append_jsonl, log, read_jsonl
 
 
@@ -22,25 +26,95 @@ class LLMError(RuntimeError):
     pass
 
 
+class Result(NamedTuple):
+    """What a runner returns: exit code, output (stream mode: stdout and stderr merged in stdout), timeout flag."""
+    returncode: int
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+
+
+class Runner(abc.ABC):
+    """Where a claude session runs. run() never raises on a timeout: it returns timed_out=True.
+    stream: None = capture the output; a callable = called with every output line as it arrives."""
+
+    @abc.abstractmethod
+    def run(self, cmd, stdin, cwd, env, timeout, stream=None):
+        """-> Result."""
+
+
+class LocalRunner(Runner):
+    """A subprocess on this machine."""
+
+    def run(self, cmd, stdin, cwd, env, timeout, stream=None):
+        if stream is None:
+            try:
+                r = subprocess.run(cmd, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout,
+                                   env=env)
+            except subprocess.TimeoutExpired:
+                return Result(-1, "", "", True)
+            return Result(r.returncode, r.stdout, r.stderr)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        fired = threading.Event()
+
+        def kill():
+            fired.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, kill)
+        timer.start()
+        out = []
+        try:
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+            for line in proc.stdout:
+                out.append(line)
+                stream(line)
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        return Result(proc.returncode, "".join(out), "", fired.is_set())
+
+
+RUNNERS = {"local": LocalRunner}  # runner.type -> a no-argument factory
+
+
+def runner_for(cfg):
+    """The Runner that runner.type names (config.DEFAULTS: local)."""
+    kind = cfg["runner"]["type"]
+    if kind not in RUNNERS:
+        raise ConfigError(f"runner.type {kind!r} is not one of: {', '.join(sorted(RUNNERS))}")
+    return RUNNERS[kind]()
+
+
+def bound(cfg):
+    """claude() with the runner cfg names."""
+    return functools.partial(claude, runner=runner_for(cfg))
+
+
 def claude(prompt, *, cwd, step, model=None, schema=None, lean=False, system=None,
            append_system=None, tools=None, permission_mode=None, allow=None, effort=None,
            budget=None, resume=None, persist=False, timeout=3600, cost_log=None, stream_log=None, env=None,
-           max_turns=None):
+           max_turns=None, runner=None):
     """env: the session's environment; None = os.environ without secrets (agentenv.agent_env, kit defaults).
-    max_turns: --max-turns when set (spend.turns)."""
+    max_turns: --max-turns when set (spend.turns). runner: where claude runs (runner_for(cfg)); None = LocalRunner."""
     env = agent_env(None) if env is None else env
     cmd = command(model=model, schema=schema, lean=lean, system=system, append_system=append_system, tools=tools,
                   permission_mode=permission_mode, allow=allow, effort=effort, budget=budget, resume=resume,
                   persist=persist, stream=bool(stream_log), max_turns=max_turns)
 
+    runner = LocalRunner() if runner is None else runner
     t0 = time.time()
     if stream_log:
-        d = _stream(cmd, prompt, cwd=cwd, step=step, timeout=timeout, path=stream_log, env=env)
+        d = _stream(cmd, prompt, cwd=cwd, step=step, timeout=timeout, path=stream_log, env=env, runner=runner)
     else:
-        try:
-            r = subprocess.run(cmd, cwd=cwd, input=prompt, text=True, capture_output=True, timeout=timeout,
-                               env=env)
-        except subprocess.TimeoutExpired:
+        r = runner.run(cmd, prompt, cwd, env, timeout)
+        if r.timed_out:
             raise LLMError(f"{step}: timed out after {timeout}s")
         try:
             d = json.loads(r.stdout)
@@ -102,51 +176,34 @@ def command(*, model=None, schema=None, lean=False, system=None, append_system=N
     return cmd
 
 
-def _stream(cmd, prompt, *, cwd, step, timeout, path, env=None):
+def _stream(cmd, prompt, *, cwd, step, timeout, path, runner, env=None):
     """Run claude with stream-json: log every event, print tool calls live, return the result event."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)
-    fired = threading.Event()
+    found, other = [], []
+    with path.open("a") as f:
+        def line(text):
+            f.write(text)
+            f.flush()
+            try:
+                ev = json.loads(text)
+            except json.JSONDecodeError:
+                other.append(text)
+                return
+            if isinstance(ev, dict) and ev.get("type") == "result":
+                found.append(ev)
+            try:
+                for msg in describe(ev, cwd):
+                    log(f"  {step} | {msg}")
+            except Exception as e:  # printing must never stop the session
+                log(f"  {step} | (could not show an event: {type(e).__name__})")
 
-    def kill():
-        fired.set()
-        proc.kill()
-
-    timer = threading.Timer(timeout, kill)
-    timer.start()
-    result, other = None, []
-    try:
-        proc.stdin.write(prompt)
-        proc.stdin.close()
-        with path.open("a") as f:
-            for line in proc.stdout:
-                f.write(line)
-                f.flush()
-                try:
-                    ev = json.loads(line)
-                except json.JSONDecodeError:
-                    other.append(line)
-                    continue
-                if isinstance(ev, dict) and ev.get("type") == "result":
-                    result = ev
-                try:
-                    for text in describe(ev, cwd):
-                        log(f"  {step} | {text}")
-                except Exception as e:  # printing must never stop the session
-                    log(f"  {step} | (could not show an event: {type(e).__name__})")
-        proc.wait()
-    finally:
-        timer.cancel()
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    if fired.is_set():
+        r = runner.run(cmd, prompt, cwd, env, timeout, stream=line)
+    if r.timed_out:
         raise LLMError(f"{step}: timed out after {timeout}s")
-    if result is None:
-        raise LLMError(f"{step}: no result from claude (exit {proc.returncode}): {''.join(other)[-1500:]}")
-    return result
+    if not found:
+        raise LLMError(f"{step}: no result from claude (exit {r.returncode}): {''.join(other)[-1500:]}")
+    return found[-1]
 
 
 def _short(value, n=100):
