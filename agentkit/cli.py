@@ -51,8 +51,11 @@ def main(argv=None):
     p.add_argument("--no-gates", action="store_true", help="skip running the gates (they can be slow)")
 
     p = sub.add_parser("report", help="cost, tokens and rounds per ticket run")
-    p.add_argument("--json", action="store_true", help="machine-readable output")
+    out_fmt = p.add_mutually_exclusive_group()
+    out_fmt.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--since", type=int, help="only LLM calls at or after this unix timestamp")
+    out_fmt.add_argument("--html", action="store_true", help="write a self-contained HTML dashboard (no JS, works offline)")
+    p.add_argument("--out", help="where --html writes (default .agent/runs/report.html)")
 
     p = sub.add_parser("retro", help="find repeated gate errors, review findings and denials across runs; propose rules and gotchas")
     p.add_argument("--since", type=int, help="only runs with LLM calls at or after this unix timestamp")
@@ -180,6 +183,11 @@ def main(argv=None):
 
     if a.cmd == "report":
         from . import report
+        if a.html:
+            from . import dashboard
+            out = Path(a.out) if a.out else config.runs_dir(cfg) / "report.html"
+            print(dashboard.write(config.runs_dir(cfg), out, since=a.since))
+            return 0
         rep = report.collect(config.runs_dir(cfg), since=a.since)
         caps = report.caps_line(rep, cfg) if rep["rows"] else ""
         footer = "\n".join(x for x in (caps, report.retries_line(config.runs_dir(cfg), a.since),
