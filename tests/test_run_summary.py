@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_failure_states import Repo, Tracker  # noqa: E402
-from agentkit import config, doctor, parallel, report, summary  # noqa: E402
+from agentkit import cli, config, doctor, parallel, report, summary  # noqa: E402
 from agentkit.loop import GaveUp, Run  # noqa: E402
 from agentkit.util import read_jsonl, write_json  # noqa: E402
 
@@ -282,6 +282,23 @@ class ReportAndDoctor(Repo):
             cli.main(["report", "--json", "--since", "100"])
         s = json.loads(out.getvalue())["summary"]
         self.assertEqual((s["done"], [x["action"] for x in s["needs_you"]]), ([], ["answer 1 question"]))
+
+    def test_report_html_writes_the_page_to_out(self):
+        self.put(3, status="done", title="<b>x</b>", touched=50)
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, cwd)
+        (self.repo / ".agent").mkdir(exist_ok=True)
+        (self.repo / ".agent" / "config.json").write_text('{"gates": []}')
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["report", "--html"]), 0)
+            self.assertEqual(cli.main(["report", "--html", "--out", "x/r.html"]), 0)
+        default = config.runs_dir(self.cfg) / "report.html"
+        self.assertIn(str(default), out.getvalue())
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", (self.repo / "x" / "r.html").read_text())
+        self.assertTrue(default.exists())
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["report", "--html", "--json"])
 
     def check(self, now=10_000):
         return doctor.check_needs_you(doctor.Ctx(self.cfg, None, None, None, now=now))[0]

@@ -43,6 +43,7 @@ agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with
 agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
 agent-kit report [--json]      # cost, tokens, fix and review rounds per ticket run
+agent-kit report --html [--out f]  # the same as one offline HTML page (default .agent/runs/report.html)
 agent-kit log 12               # what Claude did on ticket #12: tool calls, errors, denials, hook calls
 agent-kit refine 12            # ready? (criteria, size) if not: LLM proposal as a comment, label needs-refinement
 agent-kit refine --apply 12    # apply the posted proposal: criteria into the body, or create the split issues
@@ -232,6 +233,13 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
   (allowlist, environment) ends with the block too. `report --json` has it as `summary` (`done`, `not_done`, `needs_you`: number, key, text,
   action, link, pr; the `--since` window). `.agent/runs/runs.jsonl` keeps one row per run (start `ts`, `end`,
   `exit`, `scope`, `summary`). `doctor` (`needs you`) warns while a ticket waits on you, with the oldest age.
+- `agent-kit report --html [--out path] [--since ts]` writes one self-contained page (inline CSS, no JS, no
+  external files; default `.agent/runs/report.html`): the Done / Not done / Needs you block, a ticket table
+  (status, cost, calls, fix and review rounds, gates, TDD, issue and PR links), cost per step and per UTC day,
+  the shown tickets' hook blocks, give-ups and errors (counts per event and the latest 20), permission denials
+  per ticket and step, and `agent-kit retro` runs (at or after `--since`, unlike the `report` footer). Its
+  numbers are `report --json`'s for the same `--since` (four decimals); ticket text is escaped and only
+  http(s) URLs become links. `--html` and `--json` do not go together.
 - The PR body starts with the ticket's own block, rewritten when a follow-up changes it (a CI or comment fix,
   needs-human, your `address` override, which also clears a draft PR's failure): the live body is read and only
   `## Status` is replaced, so your edits on GitHub stay. The needs-human comments (PR, failed-run issue, refine
