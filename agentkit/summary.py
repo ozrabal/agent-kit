@@ -79,6 +79,9 @@ def entry(state):
     if st == "questions":
         q = (state.get("questions") or [{}])[-1]
         return needs(f"answer {plural(len(q.get('items') or []), 'question')}", q.get("url"), True)
+    if st == "plan":
+        p = (state.get("plans") or [{}])[-1]
+        return needs(f"approve the plan (round {p.get('round') or 1})", p.get("url"), True)
     if st == "needs_human":
         nh, failure = state.get("needs_human") or {}, state.get("failure") or {}
         if failure and not nh:

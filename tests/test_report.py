@@ -113,6 +113,16 @@ class Report(unittest.TestCase):
         self.assertIn("triage_usd", report.MONEY)
         self.assertIn("ci_fix", report.render(report.collect(self.runs)))
 
+    def test_plan_counts_as_its_own_step(self):
+        make_run(self.runs, 7, {"key": "#7", "status": "pr_open", "plan_rounds": 2},
+                 [call("plan", 0.2), call("plan:2", 0.3), call("implement", 1.0)])
+        [row] = report.collect(self.runs)["rows"]
+        self.assertEqual((row["plan_calls"], row["plan_usd"], row["plan_rounds"]), (2, 0.5, 2))
+        for k in ("plan_calls", "plan_usd", "plan_rounds"):
+            self.assertIn(k, report.METRICS)
+        self.assertIn("plan_usd", report.MONEY)
+        self.assertIn("pl_usd", report.render(report.collect(self.runs)))
+
     def test_follow_up_log_lines(self):
         state = {"polls": [{"ts": 0, "comments": 0, "ci": "pending", "sha": "abc1234", "note": "CI pending on abc1234"},
                            {"ts": 0, "error": "HTTP 502"}],
@@ -200,11 +210,11 @@ class Report(unittest.TestCase):
                  [call("implement", 1.25, i=1000, o=20), call("fix-gates:1", 0.5), call("fix-gates:2", 0.5)])
         lines = report.render(report.collect(self.runs)).splitlines()
         self.assertEqual(lines[0].split(), ["ticket", "status", "usd", "capped", "calls", "fix", "review", "escal", "inject", "rv_skip", "rv_light",
-                                        "rv_full", "rv_usd", "rv_in", "rv_cache_r", "rv_unprov", "vf_conf", "vf_ref", "vf_usd", "rv_p", "rv_p_usd", "polls", "triaged", "tr_usd", "cm_fix", "ci_fix", "human", "rf_chk", "rf_fail", "rf_prop", "rf_usd", "rf_appl", "rf_split", "par", "lk_stale", "lk_busy", "stale", "st_wait", "gates", "tdd", "chk", "chk_fail", "hooks",
+                                        "rv_full", "rv_usd", "rv_in", "rv_cache_r", "rv_unprov", "vf_conf", "vf_ref", "vf_usd", "rv_p", "rv_p_usd", "polls", "triaged", "tr_usd", "cm_fix", "ci_fix", "human", "rf_chk", "rf_fail", "rf_prop", "rf_usd", "rf_appl", "rf_split", "pl_calls", "pl_usd", "pl_rnd", "par", "lk_stale", "lk_busy", "stale", "st_wait", "gates", "tdd", "chk", "chk_fail", "hooks",
                                             "edit_blk", "stop_blk", "guard_blk", "gates_blk", "repeat_blk", "hook_err", "in", "cache_r", "out"])
-        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0.00", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+        self.assertEqual(lines[1].split(), ["#3", "needs_human", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0.00", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "FAIL", "-", "0", "0", "0", "0", "0", "0", "0", "0", "0",
                                             "1000", "0", "20"])
-        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0.00", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
+        self.assertEqual(lines[-1].split(), ["total", "2.25", "0", "3", "2", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0.00", "0", "0.00", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0.00", "0", "0", "0", "0.00", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1000", "0", "20"])
 
     def test_unproven_findings_are_counted_over_every_round(self):
         f = {"severity": "minor", "file": "a.py", "issue": "x"}

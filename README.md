@@ -68,7 +68,8 @@ see [The generated index](#the-generated-index-index-home-and-kb-publish).
 | label `in-progress`, worktree from `origin/<base>`, setup commands | script |
 | stale triage: the ticket's `Check:` commands, if any; all already passing, one broken or refused -> stale (label `needs-refinement`, comment) | script |
 | context pack from the index home's `.knowledge/` (FTS5 search + import graph + past tickets + gotchas) | script |
-| implement | LLM (full Claude Code, scoped tools and Bash allowlist) |
+| plan-first (`loop.plan_first`, L tickets by default): a read-only plan posted on the issue, label `needs-human`, wait for approval | LLM (lean, read-only) |
+| implement (with the approved plan, if any) | LLM (full Claude Code, scoped tools and Bash allowlist) |
 | blocking questions (`loop.questions`, opt-in): post them on the issue, label `needs-human`, wait; the answer resumes the session | script (+ LLM resume) |
 | autofix (formatters), then gates; failures compacted to the relevant lines | script |
 | protected-files check: a change to a protected path or gate file the ticket does not name fails the ticket (before the gates and before the review) | script |
@@ -88,9 +89,9 @@ If gates or review still fail after the rounds, the loop pushes a **draft** PR w
 ### Stages (`loop.stages`)
 
 From the worktree on, a ticket runs as an ordered list of stages (`agentkit/stages.py`):
-`workspace -> triage -> implement -> questions -> quality -> ship`. `quality` holds the gates, review,
+`workspace -> triage -> plan -> implement -> questions -> quality -> ship`. `quality` holds the gates, review,
 red/green and `Check:` rounds; `ship` the ticket note, push and PR. Each stage returns `done`, `review`
-(pause: stale ticket or questions asked; someone has to answer) or `blocked` (with a reason and who unblocks it;
+(pause: stale ticket, a plan or questions asked; someone has to answer) or `blocked` (with a reason and who unblocks it;
 the ticket still ships, as a draft PR that needs a human). Every result is one row in
 `.agent/runs/<n>/state.json` `stages`, and `agent-kit log <n>` lists them under `## stages`.
 
@@ -523,6 +524,35 @@ Shown in the run log, `state.json` (`questions`: round, items, answers, times; `
 `agent-kit status` (`waiting for your answer on issue #N`) and `doctor` (`questions`). Off, the
 implement prompt and schema are unchanged.
 
+## Plan-first for large tickets (`loop.plan_first`)
+
+A large ticket implemented on a wrong approach wastes the implement session and its fix rounds, and you see
+the approach only in the PR. With `"loop": {"plan_first": ["L"]}` (the default; `[]` turns it off) a ticket
+of a listed size gets a plan first. On by default: an L ticket (by label, `Size:` line or estimate) now waits
+for a human's approval before any implement session.
+
+- size: a `size:L` label (also `size: M`, `Size/S`), else a `Size: L` line in the body (outside code fences),
+  else a script estimate from `loop.size`: L when any L threshold is reached (acceptance criteria, body chars,
+  paths named; defaults 6, 4000, 8), M likewise (3, 1500, 3), else S. The refine check logs and stores it
+  (`state.json` `refine.size`), `status` marks a ready ticket `(size L: plan first)` and `run --dry-run`
+  prints it. Once a ticket has a plan round it stays plan-first, even if its size label changes;
+- the `plan` stage (after triage) makes one lean call with read-only tools (`Read,Grep,Glob`,
+  `models.plan`, `budget_usd.plan`, step `plan` in the cost log) and posts the plan on the issue with one
+  question: **A)** approve, **B)** change it (marker `<!-- agent-kit plan #N round R -->`). The issue gets
+  `needs-human`, the run's status is `plan`, no implement session starts and the loop goes on;
+- answer like a blocking question, trusted authors only: `1A` approves (text after it is kept as notes);
+  `1B <what to change>` or any free-text reply plans again with your feedback and the previous plan, as round 2.
+  Rounds are capped by `loop.questions.max_rounds` (default 2): a change request on the last round does not
+  wait again, it implements the last plan with your feedback as notes. A plan is never approved by default
+  (`default_after_hours` does not apply). A run that dies after posting a round records that comment on the
+  next run instead of planning and posting again;
+- on approval the plan (and your notes) are saved to `.agent/runs/<n>/plan.md`, the label goes back to
+  `in-progress`, and the implement prompt gets an `# Approved plan` section (inside a `<plan>` tag: data).
+
+S and M tickets (or every size, with `[]`) run as before. Shown in `agent-kit status` (`waiting for your plan
+approval on issue #N`), the Needs you block, `state.json` (`size`, `plans`, `plan_rounds`, `plan_approved`),
+`report` (`pl_calls`, `pl_usd`, `pl_rnd`) and `doctor` (`plan_first`).
+
 ## After the PR is open
 
 `agent-kit run --wait` polls every open PR once per `merge.poll_seconds`; `agent-kit address <n>`
@@ -809,6 +839,9 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 - `loop.questions`: off, nothing changes. On, the implement prompt has a few more lines and its schema a
   `questions` field. A question costs one resumed call with the answers (cached session context), instead of
   review and fix rounds spent on a wrong guess.
+- `loop.plan_first`: one lean read-only plan call (`prompts/plan.md`, ticket + context pack) for L tickets
+  only, plus one per change round you ask for. It replaces failed implement sessions and fix rounds on a
+  misunderstood large ticket. S/M tickets: no change.
 - `loop.parallel` adds no LLM calls; it runs the same calls for several tickets at the same time.
 - `--keys` / `loop.scope` adds no LLM calls; it only filters which tickets run.
 - Spend caps (`budget_usd.ticket_max`, `run_max`), `loop.max_fix_rounds_ticket` and `limits.max_turns` add
@@ -829,7 +862,7 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.scope`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.plan_first`, `loop.size`, `loop.scope`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

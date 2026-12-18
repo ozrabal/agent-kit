@@ -73,7 +73,8 @@ gate commands; use Glob, Grep and Read instead of `find` or `cd`.
 - `agent-kit run [--ticket N | --keys E18-01..E18-04] [--wait] [--max N] [--dry-run]`: dependency aware; pauses for the human to
   merge each PR (with `merge.policy: "auto"`, `--wait` polls merge a green PR itself). With `loop.questions.enabled`,
   the implementer may stop and ask: questions go to the issue (label `needs-human`), and a reply there
-  resumes the session on the next `run`. With `loop.parallel` > 1, independent ready tickets run at the same time, each in its own
+  resumes the session on the next `run`. L tickets (`loop.plan_first`) first get a read-only plan on the issue;
+  `1A` there approves it (implement follows it), `1B <change>` plans again. With `loop.parallel` > 1, independent ready tickets run at the same time, each in its own
   worktree and process (output prefixed `[agent-kit #N]`); `.agent/runs/<issue>/lock` keeps two runs off
   one ticket (a crashed run's lock is replaced). `--wait` polls open PRs: no LLM cost unless there are
   new review comments (lean triage, then a fix if asked) or failed CI on a new head SHA.

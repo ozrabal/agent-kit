@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, claims, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, claims, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -189,6 +189,7 @@ def has_criteria(body, heading="acceptance criteria"):
 TIERS = ("skip", "light", "full")
 POLLS_KEPT = 50  # state.json keeps the last polls only; --wait polls every merge.poll_seconds
 ENDED = ("pr_open", "needs_human", "failed", "done", "abandoned", "stale")  # run statuses that release the claim
+WAITING = ("questions", "plan")  # run statuses waiting for a human's answer on the issue (questions, a plan to approve)
 FRESH = (None, "abandoned", "stale")  # run statuses a picked ticket starts from scratch (no session to resume)
 LOCKS_KEPT = 40  # state.json keeps the last lock events (taken, released, stale, busy)
 
@@ -503,7 +504,7 @@ class Loop:
     def scope_runs(self):
         """In-scope runs the loop can still move on: a PR it polls, or questions whose answer resumes them.
         A needs_human run is not one: only you move it on, so a scoped run stops and reports it."""
-        return [r for r in all_runs(self.cfg) if r["status"] in (*FOLLOWING, "questions") and self.in_scope(r)]
+        return [r for r in all_runs(self.cfg) if r["status"] in (*FOLLOWING, *WAITING) and self.in_scope(r)]
 
     def scope_left(self):
         """In-scope tickets that are not done, as '#<n> <title>: <why>' lines (logged when a scoped run stops)."""
@@ -552,7 +553,8 @@ class Loop:
             elif self.cfg["loop"]["triage"] and (hits := self._overlap(c, Run(self.cfg, c["number"]))[1]):
                 lines.append(f"WAITS   #{c['number']} {c['title']}: {stale.overlap_text(hits)}")
             else:
-                lines.append(f"READY   #{c['number']} {c['title']}")
+                sz = self._size(c)[0]
+                lines.append(f"READY   #{c['number']} {c['title']}" + (f" (size {sz}: plan first)" if plan.needs(self.cfg["loop"], sz) else ""))
         for r in filter(self.in_scope, all_runs(self.cfg)):
             if not r["status"]:  # refine records only (the ticket never ran)
                 note = report.refine_note(r.s)
@@ -567,6 +569,8 @@ class Loop:
                 note = followup.status_note(r.s, self.cfg["loop"])
                 if r["status"] == "questions":
                     note = f"waiting for your answer on issue #{r['number']} (round {r['question_rounds']})"
+                if r["status"] == "plan":
+                    note = f"waiting for your plan approval on issue #{r['number']} (round {r['plan_rounds']})"
                 if r["status"] in ("stale", "abandoned"):  # an abandoned run found stale since keeps its status
                     note = report.stale_note(r.s, self.cfg["tracker"]["labels"]) or note
                 if r["status"] == "failed":
@@ -737,7 +741,9 @@ class Loop:
         chk = self._ready(issue)
         key = issue.get("key") or self.tr.key(issue)
         if chk["ok"]:
-            log(f"refine: {key} ready ({chk['criteria']} criteria)")
+            sz, src = self._size(issue)
+            log(f"refine: {key} ready ({chk['criteria']} criteria, size {sz} ({src})"
+                + (": plan first)" if plan.needs(c["loop"], sz) else ")"))
         else:
             log(f"refine: {key} not ready: {'; '.join(chk['reasons'])}")
         if not record:
@@ -746,6 +752,9 @@ class Loop:
         prev = run["refine"] or {}
         row = {"ts": int(time.time()), "mode": mode, "ok": chk["ok"], "reasons": chk["reasons"],
                "criteria": chk["criteria"], "body_hash": bh, "proposed": False}
+        if chk["ok"]:
+            sz, src = self._size(issue)
+            row["size"] = {"size": sz, "source": src}
         if prev.get("proposed") and prev.get("body_hash") == bh:
             row.update({k: prev[k] for k in ("proposed", "source", "split", "criteria_proposed", "questions") if k in prev})
         run.set(**_ident(issue, key), refine=row, refine_checks=(run["refine_checks"] or 0) + 1)
@@ -1246,6 +1255,9 @@ class Loop:
             for cmd, why in self._checks_of(issue, "checks"):
                 if not why:
                     log(f"checks: {key} Check: `{cmd}` would run after gates (must fail on base, pass on the branch)")
+            sz, src = self._size(issue)
+            log(f"dry run: {key} size {sz} ({src}): " + ("a plan is posted for approval before implement"
+                                                         if plan.needs(c["loop"], sz) else "no plan (loop.plan_first)"))
             spec = c["loop"]["stages"]
             log("dry run: stages " + " -> ".join(s.name + (" (disabled)" if stages.disabled(s, spec) else "")
                                                   for s in self.stage_list()))
@@ -1255,11 +1267,16 @@ class Loop:
         with self._ticket_lock(run, key) as busy:
             if busy:
                 return False
-            answers = None
+            answers = plan_answers = None
             if run["status"] == "questions":
                 answers = self._answers(run)
                 if not answers:
                     log(f"{key}: still waiting for answers on issue #{n}")
+                    return True
+            if run["status"] == "plan":
+                plan_answers = self._plan_answers(run)
+                if not plan_answers:
+                    log(f"{key}: still waiting for plan approval on issue #{n}")
                     return True
             try:
                 claimed = self._claim(n, key)
@@ -1269,7 +1286,7 @@ class Loop:
             if not claimed:
                 return False
             try:
-                return self._work(run, issue, ctx, impl_prompt, answers)
+                return self._work(run, issue, ctx, impl_prompt, answers, plan_answers)
             finally:
                 if Run(c, n)["status"] in ENDED:
                     self._release(n, key)
@@ -1302,7 +1319,7 @@ class Loop:
     def _lock_event(self, run, event, pid):
         run.set(locks=((run["locks"] or []) + [{"ts": int(time.time()), "event": event, "pid": pid}])[-LOCKS_KEPT:])
 
-    def _work(self, run, issue, ctx, impl_prompt, answers=None):
+    def _work(self, run, issue, ctx, impl_prompt, answers=None, plan_answers=None):
         c, n, key = self.cfg, issue["number"], issue["key"]
         log(f"=== {key} (#{n}): {issue['title']}")
         fresh = run["status"] in (*FRESH, "queued")  # the Check runs once per fresh start (queued: a batch child)
@@ -1315,6 +1332,7 @@ class Loop:
         if labels["needs_human"] in self.tr.get(n)["labels"]:  # a failed run started again (set_status updated it)
             self.tr.remove_label(n, "needs_human")
         x = {"run": run, "issue": issue, "impl_prompt": impl_prompt, "answers": answers, "fresh": fresh,
+             "ctx": ctx, "plan_answers": plan_answers,
              "ws": None, "impl": None, "failure": None}
         spec = c["loop"]["stages"]
         seq = self.stage_list()
@@ -1322,7 +1340,7 @@ class Loop:
         rec = _StageRec(run, x)
         try:
             res = stages.run_all(seq[:at], x, rec, spec)
-            if res.status == stages.REVIEW:  # stale (refine) or questions asked: the loop goes on
+            if res.status == stages.REVIEW:  # stale (refine), a plan or questions asked: the loop goes on
                 return True
             if res.status == stages.BLOCKED:
                 x["failure"] = x["failure"] or res.data or _stamped({"reason": res.reason, "details": res.details})
@@ -1368,7 +1386,7 @@ class Loop:
 
     def stage_list(self):
         """The ticket's stages in order, loop.stages applied (stages.order)."""
-        return stages.order([_Workspace(self), _Triage(self), _Implement(self), _Questions(self), _Quality(self),
+        return stages.order([_Workspace(self), _Triage(self), _Plan(self), _Implement(self), _Questions(self), _Quality(self),
                              _Ship(self)], self.cfg["loop"]["stages"], self._added_stage)
 
     def _start_fresh(self, run):
@@ -1495,6 +1513,75 @@ class Loop:
             log(f"{issue['key']}: resuming session {run['session']} failed ({str(e)[:200]}); starting a fresh one")
             return self._impl(run, ws, f"{impl_prompt}\n\n# Answers to your earlier questions\n\n{untrusted.wrap('answers', text)}\n\n{more}",
                               f"answer-fresh:{rnd}", schema=schema)
+
+    # --- plan-first (loop.plan_first) ----------------------------------------
+    def _size(self, issue):
+        """(S|M|L, source) of a ticket (plan.size with this config)."""
+        return plan.size(issue.get("labels"), issue.get("body"), self.cfg["loop"], self.cfg["refine"]["criteria_heading"])
+
+    def _plan_answers(self, run):
+        """Trusted replies to the last plan comment, [] while unanswered (no default: a plan waits for a human)."""
+        return plan.answers(self.tr.issue_comments(run["number"]), run["number"], run["plan_rounds"],
+                            self.cfg["pr"]["trusted_associations"], followup.MARKER)
+
+    def _plan_post(self, run, x, feedback=""):
+        """One lean read-only plan call (round plan_rounds + 1), posted on the issue for approval: status plan,
+        label needs_human. The previous plan and the human's feedback go in when it plans again. A round already
+        on the issue (the run died after posting it) is recorded as it is: no second call, no second comment."""
+        c, issue, ws = self.cfg, x["issue"], x["ws"]
+        n, rnd = issue["number"], (run["plan_rounds"] or 0) + 1
+        body = plan.posted(self.tr.issue_comments(n), n, rnd)
+        if body:
+            log(f"{issue['key']}: plan round {rnd} is already on issue #{n}; recording it")
+            return self._plan_posted(run, issue, rnd, body, None)
+        more = ""
+        if rnd > 1:
+            more = (f"\n## Your previous plan\n{untrusted.wrap('plan', run['plans'][-1]['plan'])}\n\n"
+                    f"## The human's feedback on it\n{untrusted.wrap('feedback', feedback or '(none)')}\n"
+                    "Plan again with the feedback.\n")
+        text = prompt("plan", key=issue["key"], number=n, ticket=untrusted.ticket(issue["title"], issue.get("body") or ""),
+                      context=untrusted.wrap("context", x["ctx"]), feedback=more)
+        step = "plan" if rnd == 1 else f"plan:{rnd}"
+        res, _ = self._llm(run, text, cwd=ws, step=step, budget_key="plan", model=c["models"]["plan"], schema=plan.SCHEMA,
+                           lean=True, system=untrusted.PREAMBLE, tools=plan.TOOLS, timeout=c["loop"]["timeout_seconds"],
+                           env=agentenv.agent_env(c, self.environ))
+        self._injected(run, step, res)
+        body = (res.get("plan") or "").strip()
+        if not body:
+            raise RuntimeError(f"{step}: the plan session returned no plan")
+        self._plan_posted(run, issue, rnd, body, self.tr.issue_comment(n, plan.comment(issue["key"], n, rnd, body)))
+
+    def _plan_posted(self, run, issue, rnd, body, url):
+        n = issue["number"]
+        self.tr.set_status(n, "wip", "needs_human")
+        run.set(status="plan", plan_rounds=rnd, url=issue.get("url") or run["url"],
+                plans=(run["plans"] or []) + [_stamped({"round": rnd, "plan": body, "url": url, "answers": None})])
+        log(f"{issue['key']}: plan posted on issue #{n} (round {rnd}); the ticket waits for approval, the loop goes on")
+
+    def _plan_decide(self, run, x):
+        """The plan's answer: approved (or a change after loop.questions.max_rounds plans) saves plan.md and
+        returns True; a change plans again (False)."""
+        n, replies = x["issue"]["number"], x["plan_answers"]
+        decision, notes = plan.verdict(replies)
+        last = run["plan_rounds"] >= self.cfg["loop"]["questions"]["max_rounds"]
+        plans = run["plans"]
+        plans[-1] = {**plans[-1], "answers": replies, "verdict": decision, "answered_ts": int(time.time())}
+        run.set(plans=plans)
+        self.tr.set_status(n, "needs_human", "wip")
+        if decision == "change" and not last:
+            log(f"{x['issue']['key']}: plan change asked on issue #{n}; planning again")
+            self._plan_post(run, x, notes)
+            return False
+        if decision == "change":
+            log(f"{x['issue']['key']}: plan change asked after {run['plan_rounds']} round(s); implementing with the feedback")
+        write_atomic(run.dir / "plan.md", plans[-1]["plan"] + "\n" + (f"\n## The human's notes\n\n{notes}\n" if notes else ""))
+        run.set(plan_approved=True)
+        return True
+
+    def _plan_prompt(self, run, impl_prompt):
+        """The implement prompt with the approved plan (.agent/runs/<n>/plan.md)."""
+        return (f"{impl_prompt}\n\n# Approved plan\n\nA human approved this plan on the issue: follow it; where the "
+                f"code shows it is wrong, say so in `concerns`.\n\n{untrusted.wrap('plan', (run.dir / 'plan.md').read_text())}\n")
 
     def _fix(self, run, ws, text, step, rnd, last, kind):
         """A resumed fix round; the last allowed one (rnd == last) may use models.escalate, once per ticket."""
@@ -2197,9 +2284,9 @@ class Loop:
         """Runs waiting on questions whose answer is now on the issue: continue each one (to its PR) while a PR
         slot (merge.max_open_prs) is free."""
         for r in all_runs(self.cfg):
-            if r["status"] == "questions" and len(self.waiting()) < self.cfg["merge"]["max_open_prs"]:
+            if r["status"] in WAITING and len(self.waiting()) < self.cfg["merge"]["max_open_prs"]:
                 try:
-                    if self._answers(r):
+                    if (self._answers if r["status"] == "questions" else self._plan_answers)(r):
                         self.do_ticket({**(i := self.tr.get(r["number"])), "key": self.tr.key(i)})
                 except RuntimeError as e:
                     log(f"{r['key']}: checking answers failed: {str(e)[:300]}")
@@ -2297,6 +2384,29 @@ class _Triage(_Builtin):
         return stages.Result(stages.DONE)
 
 
+class _Plan(_Builtin):
+    """Plan-first (loop.plan_first): a ticket of a listed size gets a read-only plan posted for approval before
+    implement; the approved plan goes into the implement prompt. Other sizes pass through."""
+    name = "plan"
+
+    def run(self, x):
+        L, run, issue = self.loop, x["run"], x["issue"]
+        if x["plan_answers"] and not L._plan_decide(run, x):
+            return stages.Result(stages.REVIEW, "plan posted again on the issue", owner="user")
+        if run["plan_approved"]:
+            x["impl_prompt"] = L._plan_prompt(run, x["impl_prompt"])
+            return stages.Result(stages.DONE)
+        if run["session"] or x["answers"]:  # implemented before plan-first applied: nothing to plan
+            return stages.Result(stages.DONE)
+        lc = L.cfg["loop"]
+        sz, src = L._size(issue)
+        run.set(size={"size": sz, "source": src})
+        if not plan.needs(lc, sz) and not run["plans"]:  # once planned, it stays plan-first (a label may change)
+            return stages.Result(stages.DONE)
+        L._plan_post(run, x)
+        return stages.Result(stages.REVIEW, f"size {sz} ({src}): plan posted on the issue", owner="user")
+
+
 class _Implement(_Builtin):
     name = "implement"
 
@@ -2357,6 +2467,8 @@ def undone_reason(labels, names, done, unmet, run_status, refine_reasons, untrus
         return "needs a human"
     if run_status == "questions":
         return "waiting for your answers"
+    if run_status == "plan":
+        return "waiting for your plan approval"
     if run_status and run_status not in ("done", "stale"):  # stale: the refine label says why
         return f"run status {run_status}"
     for k in ("needs_human", "refine", "wip"):
