@@ -2,13 +2,14 @@
 file) and runs pull requests on its forge (tracker.forge, GitHubForge over gh), so the two are independent.
 """
 import json
+import os
 import re
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from urllib.parse import quote
 
-from . import backlog, config, trust
+from . import backlog, claims as claims_, config, trust
 from .parallel import flock
 from .util import log, out, read_json, sh, write_json
 
@@ -87,6 +88,19 @@ class Tracker(ABC):
 
     @abstractmethod
     def edit_body(self, n, body): ...
+
+    # --- claims across machines (claims.py) --------------------------------
+    @abstractmethod
+    def claims(self, n):
+        """[{host, ts, released, order}] of the ticket, oldest first."""
+
+    @abstractmethod
+    def claim(self, n, host, ts, over=None):
+        """Record this host's claim on the ticket; over: an orphaned claim (of claims()) this one replaces."""
+
+    @abstractmethod
+    def release(self, n, host):
+        """Release this host's open claims on the ticket (host None: every host's, the ticket has ended)."""
 
 
 class GitHubForge:
@@ -413,6 +427,41 @@ class GitHub(GitHubForge, Tracker):
         self._gh("issue", "edit", str(n), "--body-file", "-", input=body)
         self.get(n)["body"] = body
 
+    def claims(self, n):
+        """Claim comments in posting order; order and id are the comment's number (its URL anchor)."""
+        raw = json.loads(self._gh("issue", "view", str(n), "--json", "comments").stdout)
+        res = []
+        for c in raw.get("comments") or []:
+            got, m = claims_.parse(c.get("body")), re.search(r"issuecomment-(\d+)", c.get("url") or "")
+            if got and m:
+                res.append({**got, "order": int(m.group(1)), "id": int(m.group(1))})
+        return res
+
+    def claim(self, n, host, ts, over=None):
+        """A claim comment, and the issue assigned to the gh user (best effort: one user may run several hosts)."""
+        if over:  # the orphaned claim is closed, so status stops listing it
+            self._released(over)
+        self._gh("issue", "comment", str(n), "--body-file", "-", input=claims_.text(host, ts))
+        self._gh("issue", "edit", str(n), "--add-assignee", "@me", check=False)
+
+    def _released(self, c):
+        self._gh("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{c['id']}", "-F", "body=@-",
+                 input=claims_.text(c["host"], c["ts"], released=True))
+
+    def release(self, n, host):
+        """This host's (None: every) open claim comments edited to released; the gh user unassigned (best effort)
+        unless another host's claim is still open (one gh user may run several machines)."""
+        others = False
+        for c in self.claims(n):
+            if c["released"]:
+                continue
+            if host is None or c["host"] == host:
+                self._released(c)
+            else:
+                others = True
+        if not others:
+            self._gh("issue", "edit", str(n), "--remove-assignee", "@me", check=False)
+
 
 def _printed_url(stdout):
     last = (stdout or "").strip().splitlines()[-1:] or [""]
@@ -582,6 +631,43 @@ class Markdown(Tracker):
     def close(self, n, reason="completed"):
         if self.get(n)["status"] != "done":
             self._set(n, status="done")
+
+    # --- claims: a ref on the remote per item, so every clone sees it; a push creates it or fails ----------
+    def _claim_ref(self, n):
+        return f"refs/agent-kit/claims/{self.get(n)['id']}"
+
+    def _git(self, *args, check=True, **kw):
+        return self.run(["git", *args], cwd=self.root, check=check, **kw)
+
+    def claims(self, n):
+        """The item's claim ([] or one), read from the remote; id is the claim commit."""
+        remote, ref = self.cfg["branch"]["remote"], self._claim_ref(n)
+        line = self._git("ls-remote", remote, ref).stdout.split()
+        if not line:
+            return []
+        self._git("fetch", "-q", remote, ref)  # fails closed: an unreadable claim must not read as none
+        got = claims_.parse(self._git("cat-file", "commit", line[0]).stdout)
+        return [{**got, "order": 0, "id": line[0]}] if got else []
+
+    def claim(self, n, host, ts, over=None):
+        """Push a claim commit (empty tree) to the item's ref; an existing ref other than `over` is left alone."""
+        env = {**os.environ, "GIT_AUTHOR_NAME": "agent-kit", "GIT_AUTHOR_EMAIL": "agent-kit@localhost",
+               "GIT_COMMITTER_NAME": "agent-kit", "GIT_COMMITTER_EMAIL": "agent-kit@localhost"}
+        tree = self._git("mktree", input="").stdout.strip()
+        sha = self._git("commit-tree", tree, "-m", claims_.text(host, ts), env=env).stdout.strip()
+        ref = self._claim_ref(n)
+        lease = [f"--force-with-lease={ref}:{over['id']}"] if over else []
+        r = self._git("push", "-q", *lease, self.cfg["branch"]["remote"], f"{sha}:{ref}", check=False)
+        if r.returncode and not self._git("ls-remote", self.cfg["branch"]["remote"], ref).stdout.strip():
+            raise RuntimeError(f"claim push failed: {(r.stderr or '').strip()[-300:]}")  # not a lost race: no ref
+
+    def release(self, n, host):
+        """Delete the item's claim ref when it is this host's (host None: whoever's)."""
+        ref = self._claim_ref(n)
+        for c in self.claims(n):
+            if host is None or c["host"] == host:
+                self._git("push", "-q", f"--force-with-lease={ref}:{c['id']}", self.cfg["branch"]["remote"], f":{ref}",
+                          check=False)
 
     def create_issue(self, title, body, labels=()):
         """A new item (a refine split part, an audit finding), local until committed to the file; its number is the

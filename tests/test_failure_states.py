@@ -373,7 +373,7 @@ class StatusCommand(unittest.TestCase):
         self.assertEqual(self.status("--sync"), ["reconcile", "status_lines"])
 
 
-class Flaky:
+class Flaky(FakeTrackerBase):
     """A tracker with no tickets whose issues(refresh=True) fails `fails` times like a gh outage."""
 
     def __init__(self, fails):

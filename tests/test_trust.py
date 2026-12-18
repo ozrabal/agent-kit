@@ -9,12 +9,14 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agentkit import doctor, trust  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run, undone_reason  # noqa: E402
 from agentkit.tracker import GitHub  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR"]
 READY = "ready-for-agent"
@@ -194,7 +196,7 @@ class TrackerFacts(unittest.TestCase):
         self.assertFalse(any("graphql" in c for c in fake.calls))
 
 
-class TrustTracker:
+class TrustTracker(FakeTrackerBase):
     """The tracker methods pick/status use, with a trust reason per issue; records GitHub writes."""
 
     def __init__(self, issues):

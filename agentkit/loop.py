@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, claims, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -188,6 +188,7 @@ def has_criteria(body, heading="acceptance criteria"):
 
 TIERS = ("skip", "light", "full")
 POLLS_KEPT = 50  # state.json keeps the last polls only; --wait polls every merge.poll_seconds
+ENDED = ("pr_open", "needs_human", "failed", "done", "abandoned", "stale")  # run statuses that release the claim
 FRESH = (None, "abandoned", "stale")  # run statuses a picked ticket starts from scratch (no session to resume)
 LOCKS_KEPT = 40  # state.json keeps the last lock events (taken, released, stale, busy)
 
@@ -257,6 +258,10 @@ def fix_model(cfg, rnd, last):
     return m["escalate"] if m["escalate"] and rnd == last else m["implement"]
 
 
+def _claimed_text(c):
+    return f"claimed by {c['host']} since {time.strftime('%Y-%m-%d %H:%M', time.localtime(c['ts']))}"
+
+
 class Loop:
     def __init__(self, cfg, claude=llm.claude, tracker=None, forge=None, child_cmd=None, keys=None, environ=None, sleep=time.sleep,
                  user_settings=None):
@@ -278,6 +283,7 @@ class Loop:
         self.base = cfg["branch"]["base"]
         self.remote = cfg["branch"]["remote"]
         self.upstream = f"{self.remote}/{self.base}"
+        self.me = cfg["loop"].get("claim_host") or claims.host()  # this machine in tracker claims
 
     @property
     def forge(self):
@@ -350,11 +356,13 @@ class Loop:
             self.tr.close(r["number"])
             self._cleanup(r)
             r.set(status="done", merged=int(time.time()))
+            self._release(r["number"], r["key"], every=True)
             return True
         elif pr["state"] == "CLOSED":  # label first: a tracker error leaves the run for the next reconcile
             self.tr.remove_label(r["number"], "wip")
             self.tr.remove_label(r["number"], "needs_human")  # a draft PR of a failed run
             self._cleanup(r)
+            self._release(r["number"], r["key"], every=True)
             r.set(status="abandoned", abandoned={"ts": int(time.time()), "pr": r["pr"] or pr.get("url")})
             t = self.cfg["tracker"]["labels"]
             log(f"{r['key']}: PR closed without merge -> abandoned; {t['wip']} and {t['needs_human']} removed, "
@@ -411,7 +419,58 @@ class Loop:
 
     def candidates(self):
         """The tracker's ready, trusted candidates inside the scope (all of them without one)."""
-        return [c for c in self._all_candidates() if not c.get("untrusted")]
+        res = []
+        for c in self._all_candidates():
+            if c.get("untrusted"):
+                continue
+            held = None if c["unmet"] else self._held(c["number"])
+            if held:
+                self._told_once(c["number"], f"#{c['number']}: {_claimed_text(held)}; skipped")
+                continue
+            res.append(c)
+        return res
+
+    # --- claims across machines (claims.py, loop.claim_hours) --------------
+    def _claim_hours(self):
+        return self.cfg["loop"].get("claim_hours")
+
+    def _held(self, n):
+        """Another host's live claim on ticket n, or None (also with claims off)."""
+        hrs = self._claim_hours()
+        return claims.holder(self.tr.claims(n), self.me, time.time(), hrs) if hrs else None
+
+    def _claim(self, n, key):
+        """Claim ticket n for this host (replacing an orphaned claim), read the claims again: the earliest live one
+        wins. True when this host holds the ticket; otherwise its own claim is released and the ticket skipped."""
+        hrs, now = self._claim_hours(), time.time()
+        if not hrs:
+            return True
+        def mine(cs):
+            return any(c["host"] == self.me and claims.live(c, now, hrs) for c in cs)
+        cs = self.tr.claims(n)
+        held = claims.holder(cs, self.me, now, hrs)
+        if not held and not mine(cs):
+            self.tr.claim(n, self.me, int(now), over=next(iter(claims.orphaned(cs, now, hrs)), None))
+            cs = self.tr.claims(n)  # read again: another host may have claimed at the same time (earliest wins)
+            held = claims.holder(cs, self.me, now, hrs)
+            if not held and not mine(cs):
+                raise RuntimeError(f"{key}: the claim was not recorded in the tracker")
+        if held:
+            if mine(cs):
+                self._release(n, key)
+            log(f"{key}: {_claimed_text(held)}; skipped")
+            return False
+        return True
+
+    def _release(self, n, key, every=False):
+        """Release this host's claim on ticket n (every: all hosts' claims, the ticket has ended); a tracker error
+        is logged (an unreleased claim expires)."""
+        if not self._claim_hours():
+            return
+        try:
+            self.tr.release(n, None if every else self.me)
+        except RuntimeError as e:
+            log(f"{key}: could not release the claim: {one_line(e)[:200]}; it expires after loop.claim_hours")
 
     def _all_candidates(self):
         """Ready candidates inside the scope, untrusted ones (trust.py) included: status shows why they wait."""
@@ -485,6 +544,8 @@ class Loop:
                 lines.append(f"UNTRUSTED #{c['number']} {c['title']}: {c['untrusted']}")
             elif c["unmet"]:
                 lines.append(f"BLOCKED #{c['number']} {c['title']} waits on {', '.join('#%d' % u for u in c['unmet'])}")
+            elif self._claim_hours() and (cl := self._claim_line(c)):
+                lines.append(cl)
             elif not chk["ok"]:
                 shown.add(c["number"])
                 lines.append(f"REFINE  #{c['number']} {c['title']}: not ready: {'; '.join(chk['reasons'])}")
@@ -522,6 +583,18 @@ class Loop:
                 lines.append(f"RUN     #{r['number']} {r['key']} status={r['status']} pr={r['pr'] or '-'} "
                              f"cost={spend.against_cap(r.s, r.cost_log, self.cfg, usd)}" + (f" | {note}" if note else ""))
         return lines
+
+    def _claim_line(self, c):
+        """CLAIMED (another host holds it) or ORPHAN (an old claim never released) status line, or None."""
+        hrs, now, cs = self._claim_hours(), time.time(), self.tr.claims(c["number"])
+        held = claims.holder(cs, self.me, now, hrs)
+        if held:
+            return f"CLAIMED #{c['number']} {c['title']}: {_claimed_text(held)}"
+        old = [x for x in claims.orphaned(cs, now, hrs) if x["host"] != self.me]
+        if old:
+            return (f"ORPHAN  #{c['number']} {c['title']}: {_claimed_text(old[0])}, older than {hrs}h; "
+                    f"it may be taken")
+        return None
 
     def pick(self, number=None, dry=False):
         """The ticket to do next: `number`, or the lowest ready one with no unmet blockers. Each goes through
@@ -1188,7 +1261,18 @@ class Loop:
                 if not answers:
                     log(f"{key}: still waiting for answers on issue #{n}")
                     return True
-            return self._work(run, issue, ctx, impl_prompt, answers)
+            try:
+                claimed = self._claim(n, key)
+            except RuntimeError as e:
+                log(f"{key}: could not claim it in the tracker ({one_line(e)[:200]}); skipped")
+                return False
+            if not claimed:
+                return False
+            try:
+                return self._work(run, issue, ctx, impl_prompt, answers)
+            finally:
+                if Run(c, n)["status"] in ENDED:
+                    self._release(n, key)
 
     @contextlib.contextmanager
     def _ticket_lock(self, run, key):

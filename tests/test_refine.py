@@ -16,6 +16,7 @@ from agentkit.followup import MARKER  # noqa: E402
 from agentkit.loop import Loop, Run, has_criteria  # noqa: E402
 from agentkit.tracker import GitHub  # noqa: E402
 from test_untrusted import in_block  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 GOOD = "## What\n\nAdd remove.\n\n## Acceptance criteria\n\n- removes a task\n- [ ] tests for a missing id\n\n## Blocked by\n\n- #1\n"
 
@@ -202,7 +203,7 @@ class Apply(unittest.TestCase):
 VAGUE = "## What\n\nThe CLI feels clunky. Make it nicer.\n\n## Blocked by\n\nNone\n"
 
 
-class RefineTracker:
+class RefineTracker(FakeTrackerBase):
     """The tracker methods pick() and refine use; records what it would write to GitHub."""
 
     def __init__(self, issues):
