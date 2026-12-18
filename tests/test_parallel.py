@@ -12,10 +12,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from agentkit import parallel  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.loop import Loop, Run  # noqa: E402
+from fake_tracker import FakeTrackerBase  # noqa: E402
 
 
 def cand(n, unmet=()):
@@ -177,7 +179,7 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-class BatchTracker:
+class BatchTracker(FakeTrackerBase):
     def __init__(self):
         self.iss = {n: {"number": n, "title": f"Ticket {n}", "body": BODY, "labels": ["ready-for-agent"], "state": "OPEN"}
                     for n in (153, 154, 156)}

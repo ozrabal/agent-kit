@@ -459,6 +459,33 @@ Shown in the run log (`refine: ...`, `parallel: #a, #b in 2 slot(s); left out: .
 `agent-kit report` (`rf_chk`, `rf_fail`, `rf_prop`, `rf_usd`, `rf_appl`, `rf_split`, `par` = ran beside
 other tickets, `lk_stale`, `lk_busy`) and `doctor` (`refine` mode, `parallel` vs `merge.max_open_prs` and the workspace mode, the label).
 
+## Claims across machines (`loop.claim_hours`)
+
+The ticket lock is a local file, so two machines (a laptop and a cloud runner) on one repo could take the same
+ticket. When a run takes a ticket it also claims it in the tracker, as `loop.claim_host` (default: the hostname):
+
+- GitHub: a comment with a hidden `<!-- agent-kit:claim host=... ts=... -->` marker, and the issue assigned to the
+  gh user (best effort: one gh user may run several machines, so the comment's host decides; a release keeps the
+  assignee while another host's claim is still open).
+- Markdown: a ref `refs/agent-kit/claims/<item id>` pushed to the remote (an empty commit whose message is the
+  claim). The push creates it or fails, so only one machine holds it; nothing is committed to the base branch.
+
+After claiming, the claims are read again: the earliest live claim wins, and a machine that lost the race
+releases its claim and skips the ticket. A ready ticket with another host's claim younger than
+`loop.claim_hours` (default `12`) is skipped (`#n: claimed by <host> since ...; skipped`, once per run). An
+older claim that was never released is orphaned: `agent-kit status` shows `ORPHAN  #n ...; it may be taken`,
+and the next run takes the ticket (on GitHub the old comment is edited to released, on Markdown the ref is
+replaced). `status` shows a held ticket as `CLAIMED #n ...: claimed by <host> since ...`.
+
+The claim is released (GitHub: the comment edited to `Released by`, the gh user unassigned; Markdown: the ref
+deleted) when the run ends: PR open, needs human, failed, stale; on merge (done) or a closed PR (abandoned)
+reconcile, on whichever machine, releases every host's claim on the ticket. A run waiting for your answers
+(`loop.questions`) keeps its claim. A run that crashes (or Ctrl-C) keeps it too: the same machine resumes it,
+others wait until it expires. A claim that cannot be recorded (a push or `gh` error) skips the ticket; a release
+that fails is logged; either way the claim expires after `loop.claim_hours`. `status` checks the claims of ready tickets only:
+a GitHub ticket left `in-progress` by a machine that stopped is not listed; take it with `run --ticket N`.
+`loop.claim_hours: null` turns claims off. Costs one tracker read per ready, unblocked ticket per pass; no LLM.
+
 ## Blocking questions (`loop.questions`, opt-in)
 
 The implement step runs headless, so by default the agent cannot ask anything: it picks the reading that
@@ -802,7 +829,7 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.scope`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.scope`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`.
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule

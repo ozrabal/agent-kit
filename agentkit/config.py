@@ -74,6 +74,10 @@ DEFAULTS = {
         "scope": None,
         # tickets at the same time (each its own worktree and process), never more than merge.max_open_prs open PRs
         "parallel": 1,
+        # claims across machines (#67): a taken ticket is claimed in the tracker (GitHub: a comment and the gh user
+        # assigned; Markdown: a ref refs/agent-kit/claims/<id> on the remote); others skip it for claim_hours, an older
+        # claim is orphaned (status shows it, it may be taken). null = off. claim_host: this machine's name (null = hostname)
+        "claim_hours": 12, "claim_host": None,
         # implement may stop and ask (issue comment, label needs_human); answered on the issue, the session resumes
         "questions": {"enabled": False, "max_rounds": 2, "default_after_hours": None},
         # stages (agent-kit log shows each result): disable optional ones ("triage"), add a project stage after a
