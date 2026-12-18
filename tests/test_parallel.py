@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -165,6 +166,25 @@ class Children(unittest.TestCase):
         parallel.run_children({1: [sys.executable, "-c", "import os; print(os.environ.get('AGENT_KIT_RUN_START'))"]},
                               cwd=".", emit=lines.append, env={"AGENT_KIT_RUN_START": "1700000000"})
         self.assertEqual(lines, ["[agent-kit #1] 1700000000"])
+
+    def test_child_imports_the_kit_from_any_cwd(self):
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PYTHONPATH": ""}):
+            parallel.run_children({1: [sys.executable, "-c", "import agentkit; print('ok')"]}, cwd=tmp, emit=lines.append)
+        self.assertEqual(lines, ["[agent-kit #1] ok"])
+
+    def test_installed_kit_leaves_pythonpath_alone(self):
+        env = parallel.child_env({"PYTHONPATH": "/proj"}, kit_home="/v/lib/python3.12/site-packages")
+        self.assertEqual(env["PYTHONPATH"], "/proj")
+        self.assertNotIn(parallel.PYTHONPATH_WAS, env)
+
+    def test_clone_pythonpath_is_restored_in_the_child(self):
+        for was in ({"PYTHONPATH": "/proj"}, {}):
+            env = parallel.child_env(dict(was), kit_home="/src/agent-kit")
+            self.assertTrue(env["PYTHONPATH"].startswith("/src/agent-kit"))
+            parallel.restore_pythonpath(env)
+            self.assertEqual({k: v for k, v in env.items() if k == "PYTHONPATH"}, was)
+            self.assertNotIn(parallel.PYTHONPATH_WAS, env)
 
     def test_worst_exit(self):
         self.assertEqual(parallel.worst({1: {"exit": 0}, 2: {"exit": 2}, 3: {"exit": 130}}), 130)

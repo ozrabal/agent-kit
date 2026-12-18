@@ -19,6 +19,7 @@ def main(argv=None):
     p.add_argument("--force", action="store_true")
     p.add_argument("--claude-md", action="store_true", help="add a short KB section to CLAUDE.md")
     p.add_argument("--tracker", choices=["github", "markdown"], help="ticket source (markdown also writes BACKLOG.md)")
+    p.add_argument("--guided", action="store_true", help="show the proposed config as a diff, explain it, write after a yes (implies --force)")
 
     p = sub.add_parser("run", help="run the ticket loop")
     p.add_argument("--ticket", type=int, help="run this issue number only")
@@ -105,7 +106,7 @@ def main(argv=None):
         return code
     if a.cmd == "init":
         from .init import init
-        return init(force=a.force, claude_md=a.claude_md, tracker=a.tracker)
+        return init(force=a.force, claude_md=a.claude_md, tracker=a.tracker, guided=a.guided)
 
     cfg = config.load()
     here = repo_root()  # current checkout (may be a worktree)
@@ -279,5 +280,16 @@ def main(argv=None):
     return 0
 
 
+def entry():
+    """The console script, `python -m agentkit` and bin/agent-kit: a failed external command is one error line."""
+    try:
+        sys.exit(main() or 0)
+    except RuntimeError as e:
+        print(f"[agent-kit] error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()

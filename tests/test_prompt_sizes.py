@@ -6,33 +6,33 @@ ROOT = Path(__file__).resolve().parents[1]
 # Byte caps for every prompt and the skill, set at size +10%, rounded up to 100.
 # Raising one is a deliberate, visible change: say why in the PR (token use).
 CAPS = {
-    "prompts/answer.md": 300,
-    "prompts/audit-system.md": 1300,
-    "prompts/fix.md": 300,
-    "prompts/implement-questions.md": 800,
-    "prompts/implement.md": 1400,
-    "prompts/perspective-database.md": 600,
-    "prompts/perspective-infra.md": 600,
-    "prompts/perspective-security.md": 600,
-    "prompts/refine-system.md": 1100,
-    "prompts/refine.md": 100,
-    "prompts/retro-system.md": 1500,
-    "prompts/retro.md": 100,
-    "prompts/review-system.md": 1800,
-    "prompts/review.md": 200,
-    "prompts/plan.md": 600,
-    "prompts/stage.md": 400,
-    "prompts/triage-system.md": 700,
-    "prompts/triage.md": 100,
-    "prompts/untrusted.md": 500,
-    "prompts/verify-system.md": 2500,
-    "prompts/verify.md": 100,
+    "agentkit/prompts/answer.md": 300,
+    "agentkit/prompts/audit-system.md": 1300,
+    "agentkit/prompts/fix.md": 300,
+    "agentkit/prompts/implement-questions.md": 800,
+    "agentkit/prompts/implement.md": 1400,
+    "agentkit/prompts/perspective-database.md": 600,
+    "agentkit/prompts/perspective-infra.md": 600,
+    "agentkit/prompts/perspective-security.md": 600,
+    "agentkit/prompts/refine-system.md": 1100,
+    "agentkit/prompts/refine.md": 100,
+    "agentkit/prompts/retro-system.md": 1500,
+    "agentkit/prompts/retro.md": 100,
+    "agentkit/prompts/review-system.md": 1800,
+    "agentkit/prompts/review.md": 200,
+    "agentkit/prompts/plan.md": 600,
+    "agentkit/prompts/stage.md": 400,
+    "agentkit/prompts/triage-system.md": 700,
+    "agentkit/prompts/triage.md": 100,
+    "agentkit/prompts/untrusted.md": 500,
+    "agentkit/prompts/verify-system.md": 2500,
+    "agentkit/prompts/verify.md": 100,
     "skills/agent-kit/SKILL.md": 8700,
 }
 
 
 def sizes():
-    files = sorted((ROOT / "prompts").glob("*.md")) + [ROOT / "skills/agent-kit/SKILL.md"]
+    files = sorted((ROOT / "agentkit/prompts").glob("*.md")) + [ROOT / "skills/agent-kit/SKILL.md"]
     return {p.relative_to(ROOT).as_posix(): p.stat().st_size for p in files if p.exists()}
 
 

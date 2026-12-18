@@ -57,8 +57,8 @@ class Doctor(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def results(self, cfg, run, run_gates=None):
-        return {r["name"]: r for r in doctor.check(cfg, run=run, run_gates=run_gates,
+    def results(self, cfg, run, run_gates=None, environ=None):
+        return {r["name"]: r for r in doctor.check(cfg, run=run, run_gates=run_gates, environ=environ or {},
                                                    user_settings=self.home / ".claude" / "settings.json")}
 
     def test_missing_tool_fails_with_hint(self):
@@ -140,6 +140,34 @@ class Doctor(unittest.TestCase):
         res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "gh auth status": (1, "")}))
         self.assertFalse(res["gh auth"]["ok"])
         self.assertIn("gh auth login", res["gh auth"]["hint"])
+
+    def test_claude_logged_in(self):
+        out = json.dumps({"loggedIn": True, "authMethod": "claude.ai"})
+        res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "claude auth status": (0, out)}))
+        self.assertTrue(res["claude auth"]["ok"])
+        self.assertFalse(res["claude auth"]["warn"])
+
+    def test_claude_not_logged_in(self):
+        for answer in ((0, json.dumps({"loggedIn": False})), (1, "")):
+            res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "claude auth status": answer}))
+            self.assertFalse(res["claude auth"]["ok"], answer)
+            self.assertIn("claude auth login", res["claude auth"]["hint"])
+
+    def test_claude_api_key_counts_as_auth(self):
+        out = json.dumps({"loggedIn": False, "authMethod": "none"})  # what `claude auth status` says with only a key
+        res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "claude auth status": (0, out)}),
+                           environ={"ANTHROPIC_API_KEY": "sk-x"})
+        self.assertTrue(res["claude auth"]["ok"])
+        self.assertIn("ANTHROPIC_API_KEY", res["claude auth"]["hint"])
+        self.assertNotIn("sk-x", res["claude auth"]["hint"])
+
+    def test_claude_auth_unreadable_warns(self):
+        res = self.results(config(self.root, {}), FakeRun({**HEALTHY, "claude auth status": (0, "not json")}))
+        self.assertTrue(res["claude auth"]["ok"] and res["claude auth"]["warn"])
+
+    def test_claude_missing_fails_auth_too(self):
+        res = self.results(config(self.root, {}), FakeRun(HEALTHY, missing=("claude",)))
+        self.assertFalse(res["claude auth"]["ok"])
 
     def test_missing_config(self):
         res = self.results(config(self.root), FakeRun(HEALTHY))

@@ -16,7 +16,7 @@ from agentkit import questions  # noqa: E402
 from agentkit.config import DEFAULTS  # noqa: E402
 from agentkit.followup import MARKER  # noqa: E402
 from agentkit.llm import LLMError  # noqa: E402
-from agentkit.loop import IMPL_Q_SCHEMA, IMPL_SCHEMA, Loop, Run  # noqa: E402
+from agentkit.loop import IMPL_Q_SCHEMA, IMPL_SCHEMA, Loop, Run, prompt  # noqa: E402
 from test_untrusted import in_block  # noqa: E402
 from fake_tracker import FakeTrackerBase  # noqa: E402
 
@@ -292,8 +292,7 @@ class Off(unittest.TestCase):
     def test_off_keeps_prompt_and_schema(self):
         cfg = copy.deepcopy(DEFAULTS)
         self.assertFalse(cfg["loop"]["questions"]["enabled"])
-        text = (ROOT / "prompts" / "implement.md").read_text()
-        from agentkit.loop import prompt
+        text = (ROOT / "agentkit" / "prompts" / "implement.md").read_text()
         out = prompt("implement", questions="")
         self.assertEqual(out, prompt("implement").replace("$questions", ""))
         self.assertIn("say so in `concerns`.\n\n## Return", out)

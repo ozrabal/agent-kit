@@ -5,10 +5,10 @@ text that says so, `reported` reads a model's `injection` answer."""
 import re
 from string import Template
 
-from .util import KIT_DIR
+from .util import PROMPTS_DIR
 
 TAGS = ("ticket", "context", "answers", "pr-comment", "ci-log", "gate-output", "findings", "diff", "aggregate")
-PREAMBLE = Template((KIT_DIR / "prompts" / "untrusted.md").read_text().strip()).substitute(
+PREAMBLE = Template((PROMPTS_DIR / "untrusted.md").read_text().strip()).substitute(
     tags=", ".join(f"<{t}>" for t in TAGS[:-1]) + f" and <{TAGS[-1]}>")
 FIELD = {"type": "array", "items": {"type": "string"}}  # `injection` in every schema of a call that reads external text
 INJECTION = "possible prompt injection"  # the stop reason (state, needs-human comment, summary)

@@ -11,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 
+from .util import KIT_HOME
+
 CHILD_ENV = "AGENT_KIT_PARALLEL"  # "1" in a child run: the parent already reconciled and prepared it
 
 
@@ -138,13 +140,39 @@ def select(candidates, n, locked, ready):
     return {"picked": picked, "left": left}
 
 
+PYTHONPATH_WAS = "AGENT_KIT_PYTHONPATH_WAS"  # a child's PYTHONPATH before the kit's clone was put first
+
+
+def child_env(env, kit_home=KIT_HOME):
+    """env for a `python -m agentkit` child. A kit run from a clone is not importable from the ticket's cwd: its
+    folder goes first on PYTHONPATH, and the child takes it off again (restore_pythonpath) before it runs any
+    session or gate. An installed kit (site-packages) leaves PYTHONPATH alone."""
+    if Path(kit_home).name in ("site-packages", "dist-packages"):
+        return env
+    env[PYTHONPATH_WAS] = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (kit_home, env.get("PYTHONPATH")) if p)
+    return env
+
+
+def restore_pythonpath(environ=os.environ):
+    """In a parallel child: PYTHONPATH as the parent had it (child_env), so sessions and gates never import from
+    the kit's clone."""
+    if PYTHONPATH_WAS not in environ:
+        return
+    was = environ.pop(PYTHONPATH_WAS)
+    if was:
+        environ["PYTHONPATH"] = was
+    else:
+        environ.pop("PYTHONPATH", None)
+
+
 def run_children(cmds, cwd, emit=None, env=None):
     """Run {ticket: command} at the same time; print each output line as `[agent-kit #<ticket>] ...` as it comes.
     Waits for all. Returns {ticket: {"pid", "exit", "secs"}}. Ctrl-C reaches the children too (same process
     group): they get up to 30s to stop, then they are killed, and KeyboardInterrupt goes on to the caller.
     env: extra variables for the children (the parent run's start, for budget_usd.run_max)."""
     emit = emit or (lambda line: print(line, file=sys.stderr, flush=True))
-    env = {**os.environ, **(env or {}), CHILD_ENV: "1", "PYTHONUNBUFFERED": "1"}
+    env = child_env({**os.environ, **(env or {}), CHILD_ENV: "1", "PYTHONUNBUFFERED": "1"})
     say, res, threads, procs = threading.Lock(), {}, [], {}
 
     def pump(n, p, t0):

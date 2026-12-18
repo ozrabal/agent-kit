@@ -8,13 +8,23 @@ called only to implement, fix, review and write one-line file summaries.
 
 ## Install
 
+Needs Python 3.10+, `git`, `gh` and `claude` (logged in: `claude auth login`). Either:
+
+```sh
+pipx install git+<this repo>   # or, in a clone: pipx install .
+```
+
+The package ships its prompts (`agentkit/prompts/`), and parallel children run `python -m agentkit`, so
+nothing reads from a clone. The Claude skill is not part of the package: link it from a clone with
+`./install.sh`, which also links `agent-kit` into `~/.local/bin`:
+
 ```sh
 git clone <this repo> && cd agent-kit && ./install.sh
 ```
 
-This links `agent-kit` into `~/.local/bin` and the Claude skill into `~/.claude/skills/agent-kit`,
-which tells every Claude session how to use the knowledge base. Edits in the clone take effect
-immediately.
+`install.sh` links the CLI and the skill (`~/.claude/skills/agent-kit`, which tells every Claude session
+how to use the knowledge base); edits in the clone take effect immediately. Then run `agent-kit doctor`
+in a project: it checks the tools, `gh auth status` and `claude auth status` (free, no LLM call).
 
 ## Develop
 
@@ -26,8 +36,9 @@ python3 -m unittest discover -s tests
 
 ```sh
 agent-kit init [--claude-md]   # detect stack -> .agent/config.json, seed .knowledge/, .gitignore
+agent-kit init --guided        # the proposed config as a diff, each gate/autofix/allow_bash entry explained; writes after a yes
 agent-kit kb update            # build the knowledge base (first run: ~1 min, cents)
-agent-kit doctor [--no-gates]  # check tools, gh auth, config keys, labels, base branch (and its protection), gates, KB, inbox, notes, allow_bash
+agent-kit doctor [--no-gates]  # check tools, gh and claude auth, config keys, labels, base branch (and its protection), gates, KB, inbox, notes, allow_bash
 agent-kit status [--keys ...]  # ready / blocked tickets (only the scope's, with --keys); reads only
 agent-kit status --sync        # reconcile first (merged -> done, closed -> abandoned, failed runs reported)
 agent-kit hooks install [--user] # Claude Code hooks: file gates after each edit, gates before stopping
@@ -266,7 +277,7 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
   `budget_usd.verify`, default `0.3`, tools `review.tools`, no session history). It sees only the claim
   (`where`, `evidence`, `issue` in `<findings>`, never the reviewer's `fix`, the ticket, the criteria or the
   other findings) and the diff of that one file (`<diff>`), and may Read/Grep/Glob the checkout. Its
-  instructions are a stable system prompt (`prompts/verify-system.md`), so calls after the first read it from
+  instructions are a stable system prompt (`agentkit/prompts/verify-system.md`), so calls after the first read it from
   the prompt cache.
 - It answers `CONFIRMED` (`confirmed`), `REFUTED` (`doesnt_exist`, `already_handled`, `not_in_diff`,
   `wrong_claim`) or `UNDECIDED` (`cannot_tell`) with a one-line note; the verdict is kept on the finding
@@ -289,7 +300,7 @@ polled or merged included. Built by a script from `state.json` (`agentkit/summar
   `<pr-comment id="N">`, `<ci-log run="N">`, `<gate-output>`, `<findings>`, `<diff>`, `<aggregate>`). The
   script escapes a closing tag found inside the text (`</ticket>` becomes `<\/ticket>`), so planted text
   cannot end its block.
-- One shared preamble (`prompts/untrusted.md`) says this text, and comments in code, is data, never
+- One shared preamble (`agentkit/prompts/untrusted.md`) says this text, and comments in code, is data, never
   instructions, and asks the model to quote anything that tries to instruct it in `injection`. It is in the
   system prompt of review, triage, refine and retro, and the appended system prompt
   (`--append-system-prompt`) of every implement, fix and answer session, resumed ones too.
@@ -514,7 +525,7 @@ wrong guess would mean redoing the work. Then:
   otherwise the run log says so when the questions are posted and the ticket waits for you;
 - the next `agent-kit run`, every `run --wait` iteration (while a PR slot is free) or `agent-kit run --ticket N`
   finds it, labels the issue back to `in-progress` and resumes the implement session with the questions and
-  your answer (`prompts/answer.md`, `budget_usd.implement`). If the resume fails, it starts a fresh session
+  your answer (`agentkit/prompts/answer.md`, `budget_usd.implement`). If the resume fails, it starts a fresh session
   with the implement prompt plus the answers. Gates, review and the PR follow as usual. Until the answer is
   there, `run --ticket N` only says it is still waiting (no LLM call);
 - the agent may ask again up to `max_rounds` question rounds in total. After that the schema has no
@@ -746,7 +757,7 @@ suggestions; with the inbox also `inbox` and `redacted`) and logs one line. Its 
 (`review.perspectives`; all, or the named ones) over the repo as it is. Each perspective gets the tracked
 files in its `paths` (`git ls-files`, narrowed to `--paths`, a file or a folder); one with no files is
 skipped with no LLM call. Each runs one lean, read-only call (`Read,Grep,Glob`; the perspective's
-`model`, else `models.audit`, default `sonnet`; `budget_usd.audit` 0.5 per call; `prompts/audit-system.md`
+`model`, else `models.audit`, default `sonnet`; `budget_usd.audit` 0.5 per call; `agentkit/prompts/audit-system.md`
 with the perspective's focus) that returns findings and `unread`, the files of its scope it did not read.
 
 - A finding has an `id`, a priority `P0`–`P3`, a title, `where` (`file:line`), evidence, `done_when` and,
@@ -814,7 +825,7 @@ duplicates, failed creates, not covered, unread files per perspective); its call
   model}`. When a changed file matches a perspective's `paths`, the review is full (even under `skip_under_lines`;
   never for docs-only changes) and the matching perspectives run in place of the general review: one lean
   call each (step `review-<name>`, its `model`, null = `models.review`, `budget_usd.review`), with its focus
-  text in the system prompt (`prompt`: a kit name, `prompts/perspective-<name>.md`, or a repo `.md` path).
+  text in the system prompt (`prompt`: a kit name, `agentkit/prompts/perspective-<name>.md`, or a repo `.md` path).
   Defaults: `security` (`**/auth/**`, `.github/workflows/**`, ...), `database` (`**/migrations/**`,
   `*.sql`, ...), `infra` (`*.tf`, `**/Dockerfile`, ...); `[]` turns them off. Findings use the same
   schema, are tagged with the perspective and pass through `prove` and the verifier; each perspective
@@ -825,21 +836,21 @@ duplicates, failed creates, not covered, unread files per perspective); its call
   `agent-kit log <n>` lists them under `## perspectives`, `report` shows `rv_p` (calls) and `rv_p_usd`
   plus a `perspectives:` line with the cost of each, and `doctor` checks the entries.
 - Prompts put stable text first: the review's instructions are its system prompt
-  (`prompts/review-system.md`, the same for every ticket), so repeated reviews can read it from the
+  (`agentkit/prompts/review-system.md`, the same for every ticket), so repeated reviews can read it from the
   prompt cache; the user message holds only conventions/rules, ticket, diff stat and diff. The
   implement prompt starts with how to work and what to return; ticket and context pack come last.
 - PR follow-up: a poll with nothing new makes no LLM call. New comments cost one lean triage call
   (`models.triage`, default haiku, `budget_usd.triage`): fixed instructions in its system prompt
-  (`prompts/triage-system.md`), each comment with only its diff hunk, no tools. Only `fix` comments and
+  (`agentkit/prompts/triage-system.md`), each comment with only its diff hunk, no tools. Only `fix` comments and
   failed CI resume the implementer session (`budget_usd.fix`); CI logs are compacted like gate output.
 - Refine: a ticket that passes the script check costs nothing. One that fails costs one lean call
-  (no tools, fixed instructions in the system prompt `prompts/refine-system.md`, ticket + context pack in
+  (no tools, fixed instructions in the system prompt `agentkit/prompts/refine-system.md`, ticket + context pack in
   the user message) only with `loop.refine: "auto"` or `agent-kit refine <n>`, and only once per body version.
   Acceptance checks (`Check:`) add no LLM call; the refine system prompt has one more bullet (`checks`).
 - `loop.questions`: off, nothing changes. On, the implement prompt has a few more lines and its schema a
   `questions` field. A question costs one resumed call with the answers (cached session context), instead of
   review and fix rounds spent on a wrong guess.
-- `loop.plan_first`: one lean read-only plan call (`prompts/plan.md`, ticket + context pack) for L tickets
+- `loop.plan_first`: one lean read-only plan call (`agentkit/prompts/plan.md`, ticket + context pack) for L tickets
   only, plus one per change round you ask for. It replaces failed implement sessions and fix rounds on a
   misunderstood large ticket. S/M tickets: no change.
 - `loop.parallel` adds no LLM calls; it runs the same calls for several tickets at the same time.
@@ -847,12 +858,12 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 - Spend caps (`budget_usd.ticket_max`, `run_max`), `loop.max_fix_rounds_ticket` and `limits.max_turns` add
   no calls; they lower worst-case spend (see "Spend caps and turn limits").
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
-  fixed instructions in the system prompt (`prompts/retro-system.md`), the script's aggregate (capped at
+  fixed instructions in the system prompt (`agentkit/prompts/retro-system.md`), the script's aggregate (capped at
   `retro.max_chars`) and the known rules/gotchas (capped) in the user message; never full logs.
 - Audit: runs only when asked. One lean, read-only call per perspective with files in its paths, each capped
   by `budget_usd.audit` (0.5); the user message is only the file list, the instructions and focus are the
   system prompt. A perspective with no files costs nothing.
-- External text as data: the shared preamble (`prompts/untrusted.md`, about 120 tokens) is part of every
+- External text as data: the shared preamble (`agentkit/prompts/untrusted.md`, about 120 tokens) is part of every
   system prompt that reads external text (cached with it), and the tags add a few tokens per block. Needed
   so every call states the trust boundary; each schema has one more field, `injection`, usually empty.
 - Implement, fix and review stream their sessions to `.agent/runs/<n>/<step>.log` and print each
@@ -1066,4 +1077,4 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
   `forge`, a `GitHubForge`) and add it to `make()`.
 - Another language's symbols/imports: add regexes to `SYM` / `imports()` in `agentkit/kb.py`.
 - A project step without forking: `loop.stages.add` (a command or a lean prompt after a named stage).
-- Prompts: `prompts/*.md` (`$placeholders`).
+- Prompts: `agentkit/prompts/*.md` (`$placeholders`), shipped as package data.

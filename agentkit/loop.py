@@ -25,7 +25,7 @@ from string import Template
 from . import agentenv, allowlist, checks, claims, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
-from .util import KIT_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
+from .util import PROMPTS_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
 
 IMPL_SCHEMA = {
     "type": "object",
@@ -98,7 +98,7 @@ TRIAGE_SCHEMA = {
 
 def prompt(name, **vals):
     """A prompt file with $name values filled; $untrusted is the shared "external text is data" preamble."""
-    return Template((KIT_DIR / "prompts" / f"{name}.md").read_text()).safe_substitute(
+    return Template((PROMPTS_DIR / f"{name}.md").read_text()).safe_substitute(
         untrusted=untrusted.PREAMBLE, **vals)
 
 
@@ -277,7 +277,7 @@ class Loop:
         self.run_start = None  # unix ts the `agent-kit run` started (the parent's, in a parallel child): run_max
         self.run_capped = False  # budget_usd.run_max was hit in this process: follow_up ends its pass
         self._told = set()  # (number, message) already logged by _told_once
-        self.child_cmd = child_cmd or (lambda n: [sys.executable, str(KIT_DIR / "bin" / "agent-kit"), "run", "--ticket", str(n)])
+        self.child_cmd = child_cmd or (lambda n: [sys.executable, "-m", "agentkit", "run", "--ticket", str(n)])
         self.root = Path(cfg["_root"])
         self.tr = tracker or make(cfg)
         self._forge = forge
