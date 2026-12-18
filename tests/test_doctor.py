@@ -446,6 +446,18 @@ class LoopModes(unittest.TestCase):
         self.assertFalse(self.check(loop={"questions": {"enabled": True, "max_rounds": 1, "default_after_hours": 0}})["questions"]["ok"])
         self.assertFalse(self.check(loop={"questions": {"enabled": True, "max_rounds": 1, "default_after_hours": "1d"}})["questions"]["ok"])
 
+    def test_plan_first(self):
+        self.assertTrue(self.check()["plan_first"]["ok"])
+        self.assertTrue(self.check(loop={"plan_first": []})["plan_first"]["ok"])
+        self.assertTrue(self.check(loop={"plan_first": ["M", "L"]})["plan_first"]["ok"])
+        r = self.check(loop={"plan_first": ["XL"]})["plan_first"]
+        self.assertFalse(r["ok"])
+        self.assertIn("XL", r["hint"])
+        self.assertFalse(self.check(loop={"plan_first": "L"})["plan_first"]["ok"])
+        self.assertFalse(self.check(loop={"size": {"M": {"criteria": 3}}})["plan_first"]["ok"])
+        self.assertFalse(self.check(loop={"size": {"M": {"criteria": -1}, "L": {}}})["plan_first"]["ok"])
+        self.assertFalse(self.check(loop={"size": {"M": {"lines": 3}, "L": {}}})["plan_first"]["ok"])
+
     def test_merge_policy(self):
         self.assertTrue(self.check()["merge"]["ok"] and not self.check()["merge"]["warn"])
         self.assertTrue(self.check(merge={"policy": "auto"})["merge"]["ok"])

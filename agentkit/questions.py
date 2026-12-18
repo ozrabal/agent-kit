@@ -10,6 +10,9 @@ ITEM = {"type": "object",
         "required": ["question", "options", "recommended", "why"]}
 
 
+ROUND_MARKERS = ("<!-- agent-kit questions", "<!-- agent-kit plan")  # comments that ask, never answers
+
+
 def marker(n, rnd):
     return f"<!-- agent-kit questions #{n} round {rnd} -->"
 
@@ -31,9 +34,14 @@ def recommended(q):
     return next((j for j, o in enumerate(opts) if o.lower() == rec.lower()), None)
 
 
-def comment(key, n, rnd, items):
-    """The issue comment that asks: numbered questions, options A/B/C with the recommended one marked."""
-    parts = [f"**{key}: the agent needs your decision before it goes on** (round {rnd})", ""]
+NEXT = "continues the same session with your answer"
+
+
+def comment(key, n, rnd, items, head=None, mk=None, then=NEXT):
+    """The issue comment that asks: numbered questions, options A/B/C with the recommended one marked. head: text
+    before the questions (default: the decision line), mk: the round marker (plan.comment gives its own), then:
+    what the next run does with the answer."""
+    parts = [head or f"**{key}: the agent needs your decision before it goes on** (round {rnd})", ""]
     for i, q in enumerate(items, 1):
         rec, why = recommended(q), (q.get("why") or "").strip()
         parts += [f"### {i}. {q['question'].strip()}", ""]
@@ -45,21 +53,22 @@ def comment(key, n, rnd, items):
     example = " ".join(f"{i}{letter(j)}" for i, q in enumerate(items, 1) if (j := recommended(q)) is not None) or "1A 2C"
     parts += [f"Answer in one comment on this issue, one letter per question (e.g. `{example}`); text after a choice "
               "or a free-text answer is passed on as written. "
-              "The next `agent-kit run` (or `run --wait` poll) continues the same session with your answer.",
-              "", marker(n, rnd)]
+              f"The next `agent-kit run` (or `run --wait` poll) {then}.",
+              "", mk or marker(n, rnd)]
     return "\n".join(parts)
 
 
-def answers(comments, n, rnd, trusted, kit_marker):
-    """Bodies of the comments that answer round rnd: posted after the questions comment, by a trusted author
-    association, not the kit's own, not a bot, not empty. [] while unanswered (or the questions comment is gone)."""
-    mk = marker(n, rnd)
+def answers(comments, n, rnd, trusted, kit_marker, mk=None):
+    """Bodies of the comments that answer round rnd: posted after the questions comment (mk: its marker, a plan
+    round's for plan.answers), by a trusted author association, not the kit's own nor another round's, not a bot,
+    not empty. [] while unanswered (or the questions comment is gone)."""
+    mk = mk or marker(n, rnd)
     at = max((i for i, x in enumerate(comments) if mk in (x.get("body") or "")), default=None)
     if at is None:
         return []
     return [x["body"].strip() for x in comments[at + 1:]
             if x.get("association") in trusted and (x.get("body") or "").strip()
-            and kit_marker not in x["body"] and "<!-- agent-kit questions" not in x["body"]
+            and kit_marker not in x["body"] and not any(m in x["body"] for m in ROUND_MARKERS)
             and not (x.get("author") or "").endswith("[bot]")]
 
 

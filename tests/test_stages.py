@@ -247,7 +247,7 @@ class InLoop(Repo):
         ok, run = self.run_ticket(self.ship_to(self.loop()))
         self.assertTrue(ok)
         self.assertEqual([s for s, _ in self.stages_of(run)],
-                         ["workspace", "triage", "implement", "questions", "quality", "docs", "ship"])
+                         ["workspace", "triage", "plan", "implement", "questions", "quality", "docs", "ship"])
         self.assertIn("stage docs: `true` exit 0", self.log)
 
     def test_a_failing_added_stage_ships_as_needs_a_human(self):

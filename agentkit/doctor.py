@@ -219,6 +219,23 @@ def check_tdd(ctx):
                    "no gate name contains 'test': set loop.tdd.gate to the gate that runs the tests")]
 
 
+def _plan_first(lp):
+    """loop.plan_first: a list of sizes S/M/L; loop.size: M and L, each {criteria, chars, paths} whole numbers >= 0."""
+    pf, sz, bad = lp.get("plan_first"), lp.get("size"), []
+    if not isinstance(pf, list):
+        bad.append(f"loop.plan_first must be a list of sizes (got {pf!r})")
+    elif unknown := [x for x in pf if x not in ("S", "M", "L")]:
+        bad.append(f"loop.plan_first: unknown size(s) {', '.join(map(str, unknown))} (use S, M, L)")
+    keys = ("criteria", "chars", "paths")
+    ok = isinstance(sz, dict) and set(sz) == {"M", "L"} and all(
+        isinstance(t, dict) and set(t) <= set(keys) and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                                                            for v in t.values()) for t in sz.values())
+    if not ok:
+        bad.append("loop.size needs M and L, each with criteria, chars, paths as whole numbers >= 0 (0 = not used) "
+                   f"(got {sz!r})")
+    return result("plan_first", not bad, "; ".join(bad))
+
+
 def check_loop_modes(ctx):
     """loop.refine is a known mode; loop.parallel runs need their own worktrees and PR slots."""
     lp, res = ctx.cfg["loop"], []
@@ -240,6 +257,7 @@ def check_loop_modes(ctx):
     res.append(result("questions", isinstance(q.get("enabled"), bool) and rounds_ok and hours_ok,
                       "loop.questions needs enabled true/false, max_rounds >= 1 and default_after_hours null or > 0 "
                       f"(got {q!r})"))
+    res.append(_plan_first(lp))
     sc = lp.get("scope")
     try:
         if sc is not None:

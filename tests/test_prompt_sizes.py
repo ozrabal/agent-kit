@@ -20,6 +20,7 @@ CAPS = {
     "prompts/retro.md": 100,
     "prompts/review-system.md": 1800,
     "prompts/review.md": 200,
+    "prompts/plan.md": 600,
     "prompts/stage.md": 400,
     "prompts/triage-system.md": 700,
     "prompts/triage.md": 100,

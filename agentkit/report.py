@@ -18,12 +18,13 @@ REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "revie
            "perspective_calls", "perspective_usd")  # specialist reviews (review.perspectives), step review-<name>
 FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
+PLAN = ("plan_calls", "plan_usd", "plan_rounds")  # plan-first (loop.plan_first): plan calls, their cost, rounds posted
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 CHECKS = ("checks", "checks_failed")  # ticket `Check:` commands in the last round; not proven (or refused)
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
-MONEY = ("usd", "review_usd", "verify_usd", "perspective_usd", "triage_usd", "refine_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PARALLEL, *STALE, *CHECKS,
+MONEY = ("usd", "review_usd", "verify_usd", "perspective_usd", "triage_usd", "refine_usd", "plan_usd")  # shown with two decimals
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PLAN, *PARALLEL, *STALE, *CHECKS,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -132,6 +133,13 @@ def refine_counts(state, calls):
             "refine_applied": 1 if ap.get("done") else 0, "split_created": len(ap.get("created") or [])}
 
 
+def plan_counts(state, calls):
+    """Plan-first: the plan calls (steps plan, plan:2, ...), their cost and the rounds posted on the issue."""
+    pl = [c for c in calls if step_kind(c) == "plan"]
+    return {"plan_calls": len(pl), "plan_usd": round(sum(c.get("usd") or 0 for c in pl), 4),
+            "plan_rounds": state.get("plan_rounds") or 0}
+
+
 def check_counts(state):
     """Ticket checks of the last round (checks.last): how many, how many did not prove the change."""
     rows = checks.last(state.get("checks"))
@@ -202,6 +210,7 @@ def collect(runs_dir, since=None):
         row.update(review_counts(state, calls))
         row.update(follow_counts(state, calls))
         row.update(refine_counts(state, calls))
+        row.update(plan_counts(state, calls))
         row.update(parallel_counts(state))
         row.update(stale_counts(state))
         row.update(check_counts(state))
@@ -223,6 +232,7 @@ COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "
            ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("rv_p", "perspective_calls"), ("rv_p_usd", "perspective_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
+           ("pl_calls", "plan_calls"), ("pl_usd", "plan_usd"), ("pl_rnd", "plan_rounds"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
            ("chk", "checks"), ("chk_fail", "checks_failed"), ("hooks", "hook_calls"), ("edit_blk", "edit_blocks"), ("stop_blk", "stop_blocks"), ("guard_blk", "guard_blocks"), ("gates_blk", "gates_blocks"), ("repeat_blk", "repeat_blocks"), ("hook_err", "hook_errors"), *((t, t) for t in TOKENS)]
 

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .util import log
 
 DONE, REVIEW, BLOCKED, SKIPPED = "done", "review", "blocked", "skipped"
-BUILTIN = ("workspace", "triage", "implement", "questions", "quality", "ship")  # loop.py's stages, in order
+BUILTIN = ("workspace", "triage", "plan", "implement", "questions", "quality", "ship")  # loop.py's stages, in order
 OPTIONAL = ("triage",)  # built-in stages loop.stages.disable may skip
 
 

@@ -80,6 +80,11 @@ DEFAULTS = {
         "claim_hours": 12, "claim_host": None,
         # implement may stop and ask (issue comment, label needs_human); answered on the issue, the session resumes
         "questions": {"enabled": False, "max_rounds": 2, "default_after_hours": None},
+        # plan-first (#68): tickets of these sizes get a read-only plan session first, posted on the issue for
+        # approval; [] = off. Size: a `size:L` label, a `Size: L` line, else the estimate below (any threshold
+        # reached: acceptance criteria, body chars, paths named; 0 = not used)
+        "plan_first": ["L"],
+        "size": {"M": {"criteria": 3, "chars": 1500, "paths": 3}, "L": {"criteria": 6, "chars": 4000, "paths": 8}},
         # stages (agent-kit log shows each result): disable optional ones ("triage"), add a project stage after a
         # named one: {"name": "docs", "after": "quality", "run": "make docs"} or "prompt": "<rule the diff must follow>"
         "stages": {"disable": [], "add": []},
@@ -92,11 +97,12 @@ DEFAULTS = {
     },
     # escalate: model for the last gate-fix and the last review-fix round (null = models.implement)
     "models": {"implement": "sonnet", "review": "opus", "review_light": "sonnet", "summarize": "haiku",
-               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet", "audit": "sonnet"},
+               "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet", "audit": "sonnet",
+               "plan": "sonnet"},
     "effort": {"implement": None, "review": None, "summarize": "low", "retro": None},
     # per call (--max-budget-usd); ticket_max: a ticket's total (cost.jsonl), run_max: one `agent-kit run`'s total
     # (parallel children included); null = no cap. A call gets at most what is left; nothing left: needs_human
-    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5, "audit": 0.5,
+    "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5, "audit": 0.5, "plan": 1,
                    "verify": 0.3, "ticket_max": 20, "run_max": None},
     # max_turns per step kind (implement, fix-gates, review, ...) or group (fix, answer): passed as --max-turns
     "limits": {"max_turns": {}},
