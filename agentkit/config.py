@@ -17,6 +17,7 @@ DEFAULTS = {
         # and its body was not edited by an untrusted user after labelling; false: any ready issue (pre-#43)
         "trusted_authors_only": True,
     },
+    "runner": {"type": "local"},  # where claude sessions run: local (a subprocess here)
     "branch": {"base": "main", "remote": "origin", "name": "{key}-{slug}"},
     "workspace": {
         "mode": "worktree",  # worktree | branch

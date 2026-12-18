@@ -449,7 +449,7 @@ def run(cfg, cwd, since=None, use_llm=True, claude=None):
     seen = len(read_jsonl(cost_log))
     res = failed = None
     try:
-        res, _ = (claude or llm.claude)(text, cwd=cwd, step="retro", model=cfg["models"]["retro"],
+        res, _ = (claude or llm.bound(cfg))(text, cwd=cwd, step="retro", model=cfg["models"]["retro"],
                                         effort=cfg["effort"]["retro"], schema=SCHEMA, lean=True, system=system,
                                         tools="", budget=cfg["budget_usd"]["retro"], cost_log=cost_log,
                                         env=agent_env(cfg))
