@@ -7,7 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-KIT_DIR = Path(__file__).resolve().parent.parent
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"  # package data (pyproject package-data)
+KIT_HOME = str(Path(__file__).resolve().parent.parent)  # the folder holding the agentkit package: site-packages or a clone
 
 
 def log(msg):

@@ -7,9 +7,9 @@ from pathlib import Path
 from . import kb
 from .config import DEFAULTS as CONFIG_DEFAULTS
 from .llm import step_kind
+from .util import PROMPTS_DIR
 
 OTHERS_MAX = 15  # findings per perspective that do not block, past which the rest are dropped (counted)
-KIT_PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 PREFIX = "review-"  # a perspective call's step kind: review-<name>
 DEFAULTS = CONFIG_DEFAULTS["review"]["perspectives"]  # security, database, infra
 
@@ -28,8 +28,8 @@ def select(persp, changed, review_model):
 
 def focus(prompt, root):
     """A perspective's focus text: a repo .md file (prompt ends with .md, relative to root) or a kit prompt
-    prompts/perspective-<prompt>.md. ValueError when neither exists."""
-    f = Path(root) / prompt if str(prompt).endswith(".md") else KIT_PROMPTS / f"perspective-{prompt}.md"
+    agentkit/prompts/perspective-<prompt>.md. ValueError when neither exists."""
+    f = Path(root) / prompt if str(prompt).endswith(".md") else PROMPTS_DIR / f"perspective-{prompt}.md"
     if not f.is_file():
         raise ValueError(f"no perspective prompt {f}")
     return f.read_text()

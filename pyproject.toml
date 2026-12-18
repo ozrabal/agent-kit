@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-agent-kit = "agentkit.cli:main"
+agent-kit = "agentkit.cli:entry"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -17,4 +17,4 @@ build-backend = "setuptools.build_meta"
 packages = ["agentkit"]
 
 [tool.setuptools.package-data]
-agentkit = []
+agentkit = ["prompts/*.md"]

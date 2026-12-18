@@ -1,7 +1,8 @@
-"""Setup checks before a run: tools, auth, config, tracker labels, base branch, gates, knowledge base.
+"""Setup checks before a run: tools, gh and claude auth, config, tracker labels, base branch, gates, knowledge base.
 No LLM. Each check returns results {name, ok, warn, hint}; the hint says how to fix a failure.
 A warning (ok but worth a look) does not fail doctor."""
 import json
+import os
 import sys
 import time
 
@@ -47,6 +48,27 @@ def check_python(ctx):
 
 def check_gh_auth(ctx):
     return [result("gh auth", _succeeds(ctx.run, ["gh", "auth", "status"]), "run `gh auth login`")]
+
+
+CLAUDE_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
+
+
+def check_claude_auth(ctx):
+    """`claude auth status` (free, no LLM call): its JSON says whether a login or key is set."""
+    hint = "run `claude auth login` (or set an API key)"
+    try:
+        p = ctx.run(["claude", "auth", "status"], check=False)
+    except (FileNotFoundError, OSError):
+        return [result("claude auth", False, hint)]
+    try:
+        logged = p.returncode == 0 and json.loads(p.stdout or "").get("loggedIn") is True
+    except (ValueError, AttributeError):
+        return [warning("claude auth", "could not read `claude auth status`; check it by hand")]
+    if logged:
+        return [result("claude auth", True)]
+    env = os.environ if ctx.environ is None else ctx.environ
+    keys = [k for k in CLAUDE_KEYS if env.get(k)]  # `auth status` reports loggedIn false with only a key
+    return [info("claude auth", f"{keys[0]} is set (not checked)")] if keys else [result("claude auth", False, hint)]
 
 
 def check_config(ctx):
@@ -517,7 +539,7 @@ def check_needs_you(ctx):
                                  + "; `agent-kit status` has the links")]
 
 
-CHECKS = [check_tools, check_python, check_gh_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
+CHECKS = [check_tools, check_python, check_gh_auth, check_claude_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
           check_gates, check_tdd, check_loop_modes, check_stages, check_allow_bash, check_review_patterns, check_review_perspectives, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_notes, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]
@@ -530,10 +552,10 @@ class Ctx:
         self.now = now  # None: time.time() (checks that look at ages)
 
 
-def check(cfg, run=sh, run_gates=None, user_settings=None):
+def check(cfg, run=sh, run_gates=None, user_settings=None, environ=None):
     """Run every check in CHECKS. run_gates: callable returning a gates report, or None to skip gates.
-    user_settings: the user's Claude settings.json (default ~/.claude/settings.json)."""
-    ctx = Ctx(cfg, run, run_gates, user_settings or hooks.settings_path())
+    user_settings: the user's Claude settings.json (default ~/.claude/settings.json). environ: None = os.environ."""
+    ctx = Ctx(cfg, run, run_gates, user_settings or hooks.settings_path(), environ=environ)
     return [r for c in CHECKS for r in c(ctx)]
 
 
