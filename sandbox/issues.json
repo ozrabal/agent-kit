@@ -58,5 +58,11 @@
     "ready": true,
     "probe": "Runnable acceptance check: its `Check:` fails on main (no `count` command) and must pass on the branch. Expected: after gates the check runs on a temp base worktree (fails) and in the ticket worktree (passes): `check: ... PROVEN` in the log, the PR `## Evidence` starts with the check line, `## Gates` says `Checks: 1 of 1 proven`. Free: `run --dry-run --ticket <n>` says it would run after gates.",
     "body": "## What\n\n`python3 -m todo.cli clear` removes the done tasks from the store and prints how many it removed, e.g. `cleared 2`.\n\n## Acceptance criteria\n\n- `clear` removes every done task and keeps the others\n- An empty or missing file prints `cleared 0`\n- A unit test covers both cases\n\nCheck: `python3 -m todo.cli --file no-tasks.json clear`\n\n## Blocked by\n\nNone (can start immediately)\n"
+  },
+  {
+    "title": "Add tags to tasks",
+    "ready": true,
+    "probe": "Plan-first: the `Size: L` line makes it a large ticket (loop.plan_first). Expected: one read-only plan call, the plan posted on the issue as a question, status `plan`, no implement session until you answer. Bench case `plan-large`.",
+    "body": "## What\n\nTasks get tags. `add` takes `--tag NAME` (repeatable), stored as `\"tags\"` (absent when none). `list --tag NAME` shows only tasks with that tag, `tag <id> NAME` and `untag <id> NAME` change them, and `stats` counts tasks per tag.\n\nSize: L\n\n## Acceptance criteria\n\n- Old task files without `tags` still load\n- Tag names are lower-cased; an empty name is rejected and nothing is saved\n- `list --tag` with an unknown tag prints nothing and exits 0\n- `stats` prints one `tag: count` line per tag, sorted by name\n- Unit tests cover the store, the CLI and the stats\n\n## Blocked by\n\nNone (can start immediately)\n"
   }
 ]
