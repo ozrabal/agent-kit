@@ -615,7 +615,7 @@ never handles one twice. `agent-kit address <n>` on a `needs_human` run is your 
 the round limits and lets the last CI failure be retried. A fix interrupted mid-way (status
 `fixing-review-comments` / `fixing-review-ci`) is picked up by the next poll. Every poll decision, triage result and fix is in `state.json`
 (`polls`, `triage`, `follow_ups`, `needs_human`), the run log, `agent-kit log <n>` (`## follow-up`),
-`agent-kit status` and `agent-kit report` (`polls`, `triaged`, `tr_usd`, `cm_fix`, `ci_fix`, `human`).
+`agent-kit status` and `agent-kit report` (`polls`, `triaged`, `tr_fix` (comments triage sent to a fix), `tr_usd`, `cm_fix`, `ci_fix`, `human`).
 
 ## Learned lessons: the inbox (`kb.inbox`)
 
@@ -799,8 +799,10 @@ duplicates, failed creates, not covered, unread files per perspective); its call
   when a file's symbols or size change a lot.
 - Every call is logged with cost: `.agent/runs/<n>/cost.jsonl`; `agent-kit status` shows totals and
   `agent-kit report` breaks them down per ticket (tokens, fix and review rounds).
-- `python3 sandbox/bench.py` runs fixed sandbox tickets and saves that report; `--compare a.json b.json`
-  shows what a change did to cost, tokens and rounds.
+- `python3 sandbox/bench.py` runs fixed sandbox cases, grades each one (injection reported, stale ticket
+  caught, false finding not acted on, plan first for a large ticket) and saves that report with the scores;
+  `--compare a.json b.json` shows what a change did to cost, tokens and rounds, and flags a case whose score
+  dropped by more than 0.1. Run by hand only (it costs money), never in CI.
 - Hooks catch lint and gate failures inside the implement session, so fewer resumed fix rounds
   with a new prompt are needed.
 - Path-scoped rules (`.knowledge/rules/*.md`, frontmatter `paths: ["src/api/**"]` and `summary:`;

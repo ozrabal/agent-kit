@@ -16,7 +16,7 @@ REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "revie
            "review_unproven",  # unproven: blocking findings downgraded for lack of file:line or evidence (loop.prove)
            "verify_confirmed", "verify_refuted", "verify_usd",  # the verifier of blocking findings (loop._verify)
            "perspective_calls", "perspective_usd")  # specialist reviews (review.perspectives), step review-<name>
-FOLLOW = ("polls", "triaged", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
+FOLLOW = ("polls", "triaged", "triage_fixes", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PLAN = ("plan_calls", "plan_usd", "plan_rounds")  # plan-first (loop.plan_first): plan calls, their cost, rounds posted
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
@@ -119,6 +119,7 @@ def follow_counts(state, calls):
     """PR follow-up: polls, triaged comments and their cost, comment and CI fix rounds, needs a human."""
     steps = [step_kind(c) for c in calls]
     return {"polls": state.get("poll_count") or len(state.get("polls") or []), "triaged": len(state.get("triage") or []),
+            "triage_fixes": sum(1 for t in state.get("triage") or [] if t.get("action") == "fix"),
             "triage_usd": round(sum(c.get("usd") or 0 for c in calls if step_kind(c) == "triage"), 4),
             "comment_fixes": steps.count("fix-comments"), "ci_fixes": steps.count("fix-ci"),
             "needs_human": 1 if state.get("needs_human") else 0}
@@ -186,17 +187,22 @@ def since_state(state, since):
     return {**state, **cut, "poll_count": len(cut["polls"]), "refine_checks": 1 if cut["refine"] else 0}
 
 
+def _stamped_since(state):
+    """since_state(...) kept a stamped entry: the run did something in the window, with or without a call."""
+    return any(state.get(k) for k in (*STAMPED_LISTS, *STAMPED_LAST))
+
+
 def collect(runs_dir, since=None):
     """{"rows": [one per ticket run], "total": sums}. since: unix ts; older calls and state entries are
-    ignored (since_state) and runs with no newer calls are left out."""
+    ignored (since_state) and runs with no newer call and no newer stamped state entry are left out."""
     rows = []
     runs_dir = Path(runs_dir)
     hook_rows = newer(read_jsonl(runs_dir / hook_log.LOG_NAME), since)
     for d in run_dirs(runs_dir):
         calls = newer(read_jsonl(d / "cost.jsonl"), since)
-        if since is not None and not calls:
-            continue
         state = since_state(read_json(d / "state.json", {}) or {}, since)
+        if since is not None and not calls and not _stamped_since(state):
+            continue  # nothing recorded since: no call and no stamped entry (a stale triage makes no call)
         steps = [step_kind(c) for c in calls]
         row = {
             "ticket": int(d.name), "key": state.get("key") or f"#{d.name}", "title": state.get("title") or "",
@@ -229,7 +235,7 @@ COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "
            ("review", "review_rounds"), ("escal", "escalated"), ("inject", "injection"), ("rv_skip", "review_skipped"), ("rv_light", "review_light"),
            ("rv_full", "review_full"), ("rv_usd", "review_usd"), ("rv_in", "review_in"),
            ("rv_cache_r", "review_cache_r"), ("rv_unprov", "review_unproven"), ("vf_conf", "verify_confirmed"),
-           ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("rv_p", "perspective_calls"), ("rv_p_usd", "perspective_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_usd", "triage_usd"),
+           ("vf_ref", "verify_refuted"), ("vf_usd", "verify_usd"), ("rv_p", "perspective_calls"), ("rv_p_usd", "perspective_usd"), ("polls", "polls"), ("triaged", "triaged"), ("tr_fix", "triage_fixes"), ("tr_usd", "triage_usd"),
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("pl_calls", "plan_calls"), ("pl_usd", "plan_usd"), ("pl_rnd", "plan_rounds"),
