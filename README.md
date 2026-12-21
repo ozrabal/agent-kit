@@ -6,6 +6,9 @@ Python 3 standard library only, plus `git`, `gh` and the `claude` CLI.
 Rule of the design: **scripts do everything that does not need judgment.** The LLM is
 called only to implement, fix, review and write one-line file summaries.
 
+New here? [docs/getting-started.md](docs/getting-started.md) walks through setup step by step,
+for a new project and for an existing (brownfield) one.
+
 ## Install
 
 Needs Python 3.10+, `git`, `gh` and `claude` (logged in: `claude auth login`). Either:
