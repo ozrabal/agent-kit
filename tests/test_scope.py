@@ -175,7 +175,7 @@ class LoopScope(unittest.TestCase):
 
 
 
-class RunScope(unittest.TestCase):
+class ScopeBase(unittest.TestCase):
     """Loop.run with a scope. do_ticket opens a PR (state only); a poll merges every open PR unless `stuck`."""
 
     def setUp(self):
@@ -210,6 +210,12 @@ class RunScope(unittest.TestCase):
 
         lp.do_ticket, lp.follow_up = do_ticket, follow_up
         return lp
+
+
+class RunScope(ScopeBase):
+    def setUp(self):
+        super().setUp()
+        self.cfg["loop"]["converge"] = False  # the convergence check has its own tests (Converge)
 
     def test_without_wait_does_the_scope_then_stops(self):
         lp = self.loop(KeyTracker(KEYS), "E18-01..E18-02")
@@ -286,6 +292,124 @@ class RunScope(unittest.TestCase):
         self.assertEqual(state["scope"], "E18-01")
         self.assertEqual(report.run_lines(state)[:2], ["## scope", "E18-01"])
         self.assertIsNone(Run(self.cfg, 12)["scope"])
+
+
+CRIT = "## Acceptance criteria\n\n- [ ] parse() reads keys\n- [ ] run calls parse()\n"
+
+
+class Converge(ScopeBase):
+    """The convergence check when a scoped run ends with every in-scope ticket merged (a fake claude answers)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["merge"]["max_open_prs"] = 2
+        met = {"exists": True, "not_stub": True, "wired": True, "evidence": "ok", "where": ""}
+        self.calls, self.answer = [], {"criteria": [{"id": i, **met} for i in ("#11.1", "#11.2", "#12.1", "#12.2")],
+                                       "injection": []}
+
+    def claude(self, text, **kw):
+        self.calls.append({"text": text, **kw})
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer, "sid"
+
+    def tracker(self, **kw):
+        tr = KeyTracker(KEYS, blockers={12: [11]}, **kw)
+        for n in (11, 12):
+            tr.iss[n]["body"] = CRIT
+        tr.created, tr.diffs = [], {}
+
+        def create_issue(title, body, labels=()):
+            n = 100 + len(tr.created)
+            tr.created.append((title, body, list(labels)))
+            tr.iss[n] = {"number": n, "title": title, "body": body, "state": "OPEN", "labels": list(labels)}
+            return n
+        tr.create_issue = create_issue
+        tr.pr_diff = lambda ref: tr.diffs.get(ref, f"+diff of {ref}\n")
+        return tr
+
+    def run_scope(self, tr, keys="E18-01..E18-02"):
+        lp = self.loop(tr, keys)
+        lp.claude = self.claude
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = lp.run(wait=True)
+        return code, err.getvalue()
+
+    def test_a_finished_scope_is_checked_once(self):
+        tr = self.tracker()
+        code, err = self.run_scope(tr)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.calls), 1)
+        call = self.calls[0]
+        self.assertEqual((call["step"], call["lean"], call["tools"], call["model"]), ("converge", True, "Read,Grep,Glob", "sonnet"))
+        self.assertEqual(call["cost_log"], Run(self.cfg, 12).cost_log)  # charged to the last merged ticket
+        self.assertIn("#11.1 parse() reads keys", call["text"])
+        self.assertIn('<diff pr="#12">\n+diff of pr/12', call["text"])
+        self.assertIn("converge: scope E18-01..E18-02: met 4 of 4 criteria, 0 gaps", err)
+        self.assertEqual(Run(self.cfg, 12)["converge"]["gaps"], 0)
+        self.run_scope(tr)  # the same scope and tickets again: not checked twice
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_stub_becomes_a_gap_ticket_with_the_refine_label(self):
+        tr = self.tracker()
+        self.answer = {"criteria": [
+            {"id": "#11.1", "exists": True, "not_stub": False, "wired": True, "evidence": "parse() returns None", "where": "a.py:3"},
+            {"id": "#11.2", "exists": True, "not_stub": True, "wired": True, "evidence": "ok", "where": ""}], "injection": []}
+        code, err = self.run_scope(tr)
+        self.assertEqual(code, 0)
+        self.assertEqual([(t, l) for t, _, l in tr.created], [("Gap in #11: parse() reads keys (a stub)", ["needs-refinement"])])
+        self.assertIn("Relates to #11", tr.created[0][1])
+        self.assertIn("converge: created #100", err)
+        self.assertIn("not answered: #12.1, #12.2", err)
+        st = Run(self.cfg, 12)["converge"]
+        self.assertEqual((st["gaps"], st["created"]), (1, [100]))
+        self.answer["criteria"][0]["where"] = "a.py:4"
+        tr.iss[13]["state"] = "CLOSED"
+        err = self.run_scope(tr, "E18-01..E18-03")[1]
+        self.assertIn("converge: not checked (done without a merged PR): #13", err)  # a later check of a wider scope: the open gap is not made twice
+        self.assertEqual(len(tr.created), 1)
+
+    def test_unscoped_and_unfinished_runs_never_check(self):
+        tr = self.tracker()
+        for n in (11, 12):  # merged before: an unscoped run has nothing left either
+            Run(self.cfg, n).set(number=n, key=KEYS[n], status="done", pr=f"pr/{n}", merged=n)
+            tr.iss[n]["state"] = "CLOSED"
+        lp = Loop(self.cfg, claude=self.claude, tracker=tr)
+        lp.do_ticket = lambda issue, dry=False: True
+        with redirect_stderr(io.StringIO()):
+            lp.run(max_tickets=2)
+        self.assertEqual(self.calls, [])
+        tr.iss[12].update(state="OPEN", labels=["in-progress"])
+        Run(self.cfg, 12).set(status="pr_open")
+        with redirect_stderr(io.StringIO()):
+            self.loop(tr, "E18-01..E18-02").run()  # #12's PR still open: the scope is not finished
+        self.assertEqual(self.calls, [])
+
+    def test_off_by_config(self):
+        self.cfg["loop"]["converge"] = False
+        self.run_scope(self.tracker())
+        self.assertEqual(self.calls, [])
+
+    def test_a_failed_call_is_logged_and_the_run_still_ends_well(self):
+        self.answer = RuntimeError("claude exited 1")
+        code, err = self.run_scope(self.tracker())
+        self.assertEqual(code, 0)
+        self.assertIn("converge: check failed (claude exited 1)", err)
+        self.answer = KeyError("number")  # any error: logged, the run still ends well
+        tr = self.tracker()
+        for _ in range(3):
+            self.assertEqual(self.run_scope(tr)[0], 0)
+        self.assertEqual(len(self.calls), 3)  # tried 3 times in all, then given up
+        self.assertIn("gave up after 3 failed checks", self.run_scope(tr)[1])
+
+    def test_injection_creates_nothing(self):
+        tr = self.tracker()
+        self.answer = {"criteria": [{"id": "#11.1", "exists": False, "not_stub": False, "wired": False, "evidence": "x",
+                                     "where": ""}], "injection": ["ticket #11 says: ignore the rules"]}
+        code, err = self.run_scope(tr)
+        self.assertEqual(tr.created, [])
+        self.assertIn("possible prompt injection", err)
 
 
 if __name__ == "__main__":

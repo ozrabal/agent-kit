@@ -73,13 +73,18 @@ def names_path(text, path):
     return bool(re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", text or ""))
 
 
+def similar_open(title, issues, also=lambda i: True):
+    """The number of an open ticket with a near-duplicate title (ids and priorities left out) for which also(issue)
+    holds, else None. Shared with the convergence check's gap tickets."""
+    title = plain_title(title)
+    return next((n for n, i in issues.items() if i.get("state", "OPEN") == "OPEN" and also(i)
+                 and kb.similar(plain_title(i.get("title")), title)), None)
+
+
 def duplicate(f, issues):
     """The number of an open ticket that names the finding's file and has a near-duplicate title, else None."""
-    path, title = where_file(f), plain_title(f["title"])
-    for n, i in issues.items():
-        if i.get("state", "OPEN") == "OPEN" and names_path(i.get("body"), path) and kb.similar(plain_title(i.get("title")), title):
-            return n
-    return None
+    path = where_file(f)
+    return similar_open(f["title"], issues, lambda i: names_path(i.get("body"), path))
 
 
 def _under(path, roots):

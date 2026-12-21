@@ -19,12 +19,13 @@ REVIEWS = ("review_skipped", "review_light", "review_full", "review_usd", "revie
 FOLLOW = ("polls", "triaged", "triage_fixes", "triage_usd", "comment_fixes", "ci_fixes", "needs_human")  # after the PR is open
 REFINE = ("refine_checks", "refine_failed", "refine_proposed", "refine_usd", "refine_applied", "split_created")
 PLAN = ("plan_calls", "plan_usd", "plan_rounds")  # plan-first (loop.plan_first): plan calls, their cost, rounds posted
+CONVERGE = ("converge_usd", "converge_gaps")  # the convergence check of a finished scope (loop.converge), on its last merged run
 PARALLEL = ("parallel", "lock_stale", "lock_busy")  # ran in a batch; stale locks removed; skipped as locked
 CHECKS = ("checks", "checks_failed")  # ticket `Check:` commands in the last round; not proven (or refused)
 STALE = ("stale", "stale_waits")  # triage before implement (loop.triage): found stale; waited on an overlapping PR
 UNPROVEN = "no file:line or evidence"  # why loop.prove downgraded a blocking review finding to minor
-MONEY = ("usd", "review_usd", "verify_usd", "perspective_usd", "triage_usd", "refine_usd", "plan_usd")  # shown with two decimals
-METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PLAN, *PARALLEL, *STALE, *CHECKS,
+MONEY = ("usd", "review_usd", "verify_usd", "perspective_usd", "triage_usd", "refine_usd", "plan_usd", "converge_usd")  # shown with two decimals
+METRICS = ("usd", "calls", "capped", "fix_rounds", "review_rounds", "escalated", "injection", *REVIEWS, *FOLLOW, *REFINE, *PLAN, *CONVERGE, *PARALLEL, *STALE, *CHECKS,
            *HOOKS, *TOKENS)  # summed in "total", compared by the benchmark
 
 
@@ -141,6 +142,26 @@ def plan_counts(state, calls):
             "plan_rounds": state.get("plan_rounds") or 0}
 
 
+def converge_counts(state, calls):
+    """The convergence check charged to this run: its cost and the gaps it found."""
+    return {"converge_usd": round(sum(c.get("usd") or 0 for c in calls if step_kind(c) == "converge"), 4),
+            "converge_gaps": (state.get("converge") or {}).get("gaps") or 0}
+
+
+def converge_lines(cv):
+    """`agent-kit log` lines for the convergence check charged to this run (Loop._converge)."""
+    if not cv:
+        return []
+    head = f"scope {cv.get('scope')}: {', '.join('#%d' % n for n in cv.get('tickets') or [])}"
+    if cv.get("error"):
+        return ["## converge", head, f"failed: {one_line(cv['error'])[:300]}"]
+    if cv.get("injection"):
+        return ["## converge", head, "possible prompt injection, nothing created"]
+    made = ", ".join(f"#{n}" for n in cv.get("created") or []) or "none"
+    return ["## converge", head, f"{cv.get('criteria') or 0} criteria, {cv.get('gaps') or 0} gaps, created {made}"
+            + (f", {len(cv['duplicates'])} duplicates" if cv.get("duplicates") else "")]
+
+
 def check_counts(state):
     """Ticket checks of the last round (checks.last): how many, how many did not prove the change."""
     rows = checks.last(state.get("checks"))
@@ -172,7 +193,7 @@ def newer(rows, since):
 
 STAMPED_LISTS = ("gate_failures", "reviews", "tdd_checks", "escalations", "triage", "follow_ups", "polls", "locks",
                  "overrides", "stale", "injection", "checks", "stages")  # state.json lists whose entries carry a ts
-STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons")  # one dict with a ts, the last recorded
+STAMPED_LAST = ("failure", "failure_reported", "needs_human", "refine", "refine_apply", "parallel", "cap", "lessons", "converge")  # one dict with a ts, the last recorded
 
 
 def since_state(state, since):
@@ -217,6 +238,7 @@ def collect(runs_dir, since=None):
         row.update(follow_counts(state, calls))
         row.update(refine_counts(state, calls))
         row.update(plan_counts(state, calls))
+        row.update(converge_counts(state, calls))
         row.update(parallel_counts(state))
         row.update(stale_counts(state))
         row.update(check_counts(state))
@@ -239,6 +261,7 @@ COLUMNS = [("ticket", "key"), ("status", "status"), ("usd", "usd"), ("capped", "
            ("cm_fix", "comment_fixes"), ("ci_fix", "ci_fixes"), ("human", "needs_human"), ("rf_chk", "refine_checks"), ("rf_fail", "refine_failed"),
            ("rf_prop", "refine_proposed"), ("rf_usd", "refine_usd"), ("rf_appl", "refine_applied"), ("rf_split", "split_created"),
            ("pl_calls", "plan_calls"), ("pl_usd", "plan_usd"), ("pl_rnd", "plan_rounds"),
+           ("cv_usd", "converge_usd"), ("cv_gaps", "converge_gaps"),
            ("par", "parallel"), ("lk_stale", "lock_stale"), ("lk_busy", "lock_busy"), ("stale", "stale"), ("st_wait", "stale_waits"), ("gates", "gates"), ("tdd", "tdd"),
            ("chk", "checks"), ("chk_fail", "checks_failed"), ("hooks", "hook_calls"), ("edit_blk", "edit_blocks"), ("stop_blk", "stop_blocks"), ("guard_blk", "guard_blocks"), ("gates_blk", "gates_blocks"), ("repeat_blk", "repeat_blocks"), ("hook_err", "hook_errors"), *((t, t) for t in TOKENS)]
 
@@ -362,6 +385,7 @@ def run_lines(state, labels=None):
     """`agent-kit log` lines for a run's scope, failure, red/green checks, escalated fix rounds, follow-up, refine,
     parallel. labels: tracker.labels (default labels when not given)."""
     lines = ["## scope", state["scope"]] if state.get("scope") else []
+    lines += converge_lines(state.get("converge"))
     if state.get("status") == "failed" and state.get("failure"):
         lines += ["## failure", one_line(state["failure"].get("reason"))[:300],
                   failure_reported_text(state, labels or DEFAULTS["tracker"]["labels"])]

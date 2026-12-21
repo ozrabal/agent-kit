@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPS = {
     "agentkit/prompts/answer.md": 300,
     "agentkit/prompts/audit-system.md": 1300,
+    "agentkit/prompts/converge-system.md": 1100,
     "agentkit/prompts/fix.md": 300,
     "agentkit/prompts/implement-questions.md": 800,
     "agentkit/prompts/implement.md": 1400,

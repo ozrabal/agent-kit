@@ -22,8 +22,8 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, claims, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
-from .config import FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
+from . import agentenv, allowlist, checks, claims, converge, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
+from .config import CONVERGE_LOG, FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import PROMPTS_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
 
@@ -187,6 +187,7 @@ def has_criteria(body, heading="acceptance criteria"):
 
 
 TIERS = ("skip", "light", "full")
+CONVERGE_TRIES = 3  # convergence checks of one scope and its merged tickets that may fail before it is given up
 POLLS_KEPT = 50  # state.json keeps the last polls only; --wait polls every merge.poll_seconds
 ENDED = ("pr_open", "needs_human", "failed", "done", "abandoned", "stale")  # run statuses that release the claim
 WAITING = ("questions", "plan")  # run statuses waiting for a human's answer on the issue (questions, a plan to approve)
@@ -2162,6 +2163,7 @@ class Loop:
             self._retrying("pass start (reconcile, issue list)", lambda: self._pass_start(ticket, dry), retry)
             if self._scoped(ticket, dry) and not self.scope_runs() and not self._retrying("candidates", self.candidates, retry):
                 self._stopped(f"scope {self.scope_spec}: nothing left to do or to merge.")
+                self._converge()
                 return 0
             pending = self.waiting()
             if not ticket and len(pending) >= self.cfg["merge"]["max_open_prs"] and not dry:
@@ -2275,6 +2277,90 @@ class Loop:
         if not self.follow_up():
             self.sleep(self.cfg["merge"]["poll_seconds"])
         return True
+
+    def _converge(self):
+        """loop.converge: when every in-scope ticket is done, one lean call checks the acceptance criteria of the
+        merged ones against their PR diffs (clipped) and the base checkout: each exists, is not a stub, is wired into a
+        caller. Gaps become tickets with the refine label (duplicates of open tickets skipped). Once per scope and
+        merged tickets (converge.jsonl); charged to the last merged ticket (step converge, its state `converge`).
+        Never stops the loop: a failure is logged and kept, and retried by later scoped runs CONVERGE_TRIES times in
+        all; an answer that reports injection, or no criteria, counts as checked."""
+        c = self.cfg
+        if not c["loop"]["converge"] or self.scope_left():
+            return
+        runs = sorted((r for r in all_runs(c) if self.in_scope(r) and r["status"] == "done" and r["pr"]),
+                      key=lambda r: (r["merged"] or 0, r["number"]))
+        if not runs:
+            return
+        spec, path = self.scope_spec, runs_dir(c) / CONVERGE_LOG
+        row = {"ts": int(time.time()), "scope": spec, "key": converge.check_key(spec, [r["number"] for r in runs]),
+               "tickets": [r["number"] for r in runs]}
+        past = [x for x in read_jsonl(path) if x.get("key") == row["key"]]
+        if any("error" not in x for x in past):
+            log(f"converge: scope {spec}: already checked for {', '.join('#%d' % n for n in row['tickets'])}")
+            return
+        if len(past) >= CONVERGE_TRIES:
+            log(f"converge: scope {spec}: gave up after {len(past)} failed checks (.agent/runs/{CONVERGE_LOG})")
+            return
+        last = runs[-1]
+        try:
+            done = [n for n, i in self.tr.issues().items() if self.tr.is_done(i) and scope.matches(self.scope, self.tr.key(i), n)]
+            if (left := converge.unchecked(row["tickets"], done)):
+                log(f"converge: not checked (done without a merged PR): {', '.join('#%d' % n for n in left)}")
+            crit = converge.criteria_items([self.tr.get(r["number"]) for r in runs], c["refine"]["criteria_heading"])
+            row["criteria"] = len(crit)
+            if not crit:
+                log(f"converge: scope {spec}: no acceptance criteria in the merged tickets; nothing to check")
+                return
+            diffs = {}
+            for r in runs:
+                try:
+                    diffs[r["number"]] = self.forge.pr_diff(r["pr"])
+                except RuntimeError as e:
+                    diffs[r["number"]] = f"(diff not read: {one_line(e)[:200]})"
+            text = converge.user_text(spec, crit, diffs)
+            home = kbhome.home(c)
+            res, _ = self._llm(last, text, cwd=str(home if home.exists() else self.root), step="converge",
+                               budget_key="converge", model=c["models"]["converge"], schema=converge.SCHEMA, lean=True,
+                               system=prompt("converge-system"), tools="Read,Grep,Glob",
+                               timeout=c["loop"]["timeout_seconds"], env=agentenv.agent_env(c, self.environ))
+            if untrusted.reported(res):
+                row["injection"] = untrusted.reported(res)
+                log(f"converge: {untrusted.INJECTION}, nothing created. Check: " + "; ".join(row["injection"])[:300])
+                return
+            if not converge.valid(res):
+                raise ValueError("no criteria in the answer")
+            self._gap_tickets(row, converge.gaps(res, crit), converge.unanswered(res, crit))
+        except Exception as e:  # noqa: BLE001: the check must never stop the run that finished the scope
+            row["error"] = one_line(e)[:500]
+            log(f"converge: check failed ({row['error'][:200]}); a later scoped run tries again")
+        finally:
+            append_jsonl(path, row)
+            last.set(converge=_stamped({k: v for k, v in row.items() if k != "ts"}))
+
+    def _gap_tickets(self, row, gaps, unanswered):
+        """The gap tickets of a convergence check, with the refine label; row gets gaps, created, duplicates."""
+        label, issues = self.cfg["tracker"]["labels"]["refine"], dict(self.tr.issues())
+        row.update(gaps=len(gaps), created=[], duplicates=[], unanswered=unanswered)
+        for g in gaps:
+            title, body = converge.gap_ticket(g, self.scope_spec)
+            d = converge.duplicate(title, issues)
+            if d is not None:
+                row["duplicates"].append(d)
+                log(f"converge: skip {title}: duplicate of #{d}")
+                continue
+            try:
+                n = self.tr.create_issue(title, body, [label])
+            except RuntimeError as e:
+                row.setdefault("failed", []).append(title)
+                log(f"converge: create failed ({one_line(e)[:200]}): {title}")
+                continue
+            issues[n] = {"number": n, "title": title, "state": "OPEN"}
+            row["created"].append(n)
+            log(f"converge: created #{n}: {title} [{label}]")
+        met = row["criteria"] - len(gaps) - len(unanswered)
+        log(f"converge: scope {self.scope_spec}: met {met} of {row['criteria']} criteria, {plural(len(gaps), 'gap')}"
+            + (f"; not answered: {', '.join(unanswered)}" if unanswered else ""))
 
     def _record_scope(self, number):
         """state.json `scope`: the run was started by a scoped `run` (shown by `agent-kit log`)."""
