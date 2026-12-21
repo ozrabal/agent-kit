@@ -1,12 +1,13 @@
 """Test-first check: the branch's new or changed tests must fail on the base (red) and pass on
 the branch (green, already known from the gates). Plain git and the test gate; no LLM."""
 import contextlib
+import functools
 import shutil
 import tempfile
 import time
 from pathlib import Path
 
-from . import agentenv, gates, kb
+from . import agentenv, container, gates, kb
 from .config import fmt
 from .util import out, sh
 
@@ -35,7 +36,7 @@ def base_worktree(cfg, ws, upstream, env, name):
         sh(["git", "worktree", "add", "-q", "--detach", str(base), upstream], cwd=ws)
         failed = ""
         for cmd in cfg["workspace"]["setup"]:
-            r = sh(fmt(cmd, cfg), cwd=base, env=env, check=False, timeout=1800)
+            r = container.sh_for(cfg)(fmt(cmd, cfg), cwd=base, env=env, check=False, timeout=1800)
             if r.returncode != 0:
                 failed = f"setup failed on base: {cmd} (exit {r.returncode})"
                 break
@@ -46,7 +47,7 @@ def base_worktree(cfg, ws, upstream, env, name):
         shutil.rmtree(base.parent, ignore_errors=True)
 
 
-def check(cfg, ws, upstream, exclude=(), run_one=gates.run_one):
+def check(cfg, ws, upstream, exclude=(), run_one=None):
     """Run the branch's added or changed test files on a temporary worktree at upstream.
     exclude: git pathspecs the review leaves out (loop._pathspec_excludes), so "docs only" agrees with it.
     None when loop.tdd is off, else {status, reason, files, gate, secs}; status is one of
@@ -72,6 +73,7 @@ def check(cfg, ws, upstream, exclude=(), run_one=gates.run_one):
             return res("skipped", "docs only", g=g)
         return res("no_tests", "no test files added or changed", g=g)
     e = agentenv.gate_env(cfg)
+    run_one = run_one or functools.partial(gates.run_one, run=container.sh_for(cfg))
     with base_worktree(cfg, ws, upstream, e, "tdd") as (base, failed):
         if failed:
             return res("skipped", failed, files, g)

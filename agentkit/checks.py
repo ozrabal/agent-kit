@@ -4,19 +4,22 @@ import shlex
 import subprocess
 import time
 
-from . import agentenv, stale, tdd
+from . import agentenv, container, stale, tdd
 from .util import out
 
 PROVEN, PASSES_ON_BASE, FAILS_ON_BRANCH, SKIPPED = "proven", "passes_on_base", "fails_on_branch", "skipped"
 
 
-def run(cmd, cwd, env, timeout):
+def run(cmd, cwd, env, timeout, cfg=None):
     """{code, secs} of a check command run without a shell; code None on timeout. A command that cannot start is
-    broken: not found 127, any other OS error 126."""
+    broken: not found 127, any other OS error 126. cfg in container mode: it runs in the container."""
     t0 = time.time()
     try:
-        code = subprocess.run(shlex.split(cmd), cwd=cwd, env=env, capture_output=True, text=True,
-                              timeout=timeout).returncode
+        if cfg and container.wraps(cfg):
+            code = container.Command(cfg)(shlex.split(cmd), cwd=cwd, check=False, env=env, timeout=timeout).returncode
+        else:  # no shell, so not util.sh (a string would go through one)
+            code = subprocess.run(shlex.split(cmd), cwd=cwd, env=env, capture_output=True, text=True,
+                                  timeout=timeout).returncode
     except FileNotFoundError:
         code = 127
     except OSError:
@@ -57,7 +60,7 @@ def prove(cfg, ws, upstream, cmds, base_cache, environ=None):
         with tdd.base_worktree(cfg, ws, upstream, env, "check") as (base, failed):
             for c in todo:
                 base_cache[f"{sha} {c}"] = {"code": None, "secs": 0, "skipped": failed} if failed \
-                    else run(c, base, env, timeout)
+                    else run(c, base, env, timeout, cfg=cfg)
     results = []
     for c in cmds:
         b = base_cache[f"{sha} {c}"]
@@ -65,7 +68,7 @@ def prove(cfg, ws, upstream, cmds, base_cache, environ=None):
         if b.get("skipped"):
             results.append({**r, "status": SKIPPED, "reason": b["skipped"]})
             continue
-        br = r["branch"] = run(c, ws, env, timeout)
+        br = r["branch"] = run(c, ws, env, timeout, cfg=cfg)
         if b["code"] == 0:
             results.append({**r, "status": PASSES_ON_BASE, "reason": "the check passes without the change (exit 0 on base)"})
         elif br["code"] == 0:

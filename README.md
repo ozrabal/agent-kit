@@ -905,11 +905,12 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
 `models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.plan_first`, `loop.size`, `loop.scope`, `loop.converge`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
-`hooks.*`, `runner.type`.
+`hooks.*`, `runner.type`, `runner.container.*`.
 
 `runner.type` (default `local`) says where `claude` sessions run; `local` is a subprocess on this
 machine. Every call (loop, audit, retro, summaries) uses it; cost rows, stream logs and denial counts
-stay the same for any runner. An unknown type is a config error.
+stay the same for any runner. An unknown type is a config error. `container` runs them in docker or
+podman: see [Container mode](#container-mode-runnertype-container).
 
 Bash allowlist of implement and fix sessions (`--allowedTools`; ticket text is untrusted, so no rule
 may open arbitrary commands):
@@ -1106,12 +1107,58 @@ Hooks (`agent-kit hooks install`, `uninstall` removes only agent-kit's entries):
 - Hooks do nothing in repos without `.agent/config.json`. Gates in hooks cost no tokens; Claude
   reads the compacted failure output in its session.
 
+## Container mode (`runner.type: container`)
+
+Worktrees isolate branches, not processes: by default the agent and the gates run as you, with your files and
+network, and the guard hook is a tripwire, not a boundary. Container mode is the boundary, for tickets you do
+not fully trust (outside authors, `tracker.trusted_authors_only` off) or a machine with credentials you care
+about. The driver stays on the host and does every git and `gh` call; `claude -p` sessions and the commands the
+driver runs for a ticket (gates, autofix, `workspace.setup`, the TDD base check, `Check:` lines,
+`loop.stages.add` commands) run in a `docker run --rm` container, as your uid.
+
+```json
+"runner": {"type": "container",
+           "container": {"runtime": "docker", "image": "", "network": "default",
+                         "devcontainer": ".devcontainer/devcontainer.json"}}
+```
+
+- Image: `runner.container.image`, else the devcontainer's `image`, else its `build.dockerfile`, built once as
+  `agent-kit-<repo>:<hash of the Dockerfile>`. It must have `claude`, `python3` and `git` on PATH, plus what your
+  gates need (`sandbox/container/Dockerfile` is a small example).
+- Mounted, at the same paths as on the host: the worktree read-write; the main checkout's `.git` and `.agent`
+  read-only (git status/diff/log work, commits do not: the driver commits), `.agent/runs` read-write (hook logs,
+  hook state), the kit read-only with an `agent-kit` shim (the hooks run in the container), and a container HOME
+  per ticket under `workspace.dir` (`.container-home/<branch>`: Claude Code's settings and session files, so fix
+  rounds resume; no ticket sees another's). With podman the runtime gets `--userns=keep-id` (rootless uid map).
+  No host home, no `~/.ssh`, no `~/.claude`, no `gh` credentials.
+- Environment: only Claude Code's auth names, `workspace.pass_env` and `workspace.env` keys are passed (by name;
+  values never on the command line). A secret you list in `pass_env` (say `GH_TOKEN`) does reach the container:
+  keep that list to what the gates need. The macOS keychain login is not reachable: export
+  `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`.
+- `network: none` gives gates, autofix, setup and checks no network, so a `workspace.setup` that downloads
+  (`npm install`) fails: bake dependencies into the image, or keep `default`. Sessions always have network: Claude Code
+  needs the API, so a session's own Bash can reach the internet.
+- Calls with no tools (`--tools ""`: triage, summaries, retro, stage prompts) run on the host: they cannot touch
+  anything. Calls made from the main checkout (audit) mount it read-only.
+- A timeout kills the container, not only the runtime CLI.
+- `agent-kit doctor` checks the runtime (installed, daemon up), the key, the image (there, or pulled/built on
+  the first run) and its tools; `workspace.mode: branch` is refused (it would mount the main checkout).
+  `agent-kit gates` on the host runs the gates in the container too, to compare with a local run.
+
+Limits: git in a session can read (status, diff, log) but not write (add, stash, commit): the worktree's index
+lives in the read-only main `.git`, and the driver does the commits. The container shares the kernel (not a VM); the worktree, `.agent/runs` and the container HOME are
+writable, so a session can still damage its own branch or run records (the driver re-checks gates and the
+diff); network is open for sessions; the image is yours to keep small and patched. `test_container.py` has an
+opt-in real-container test (`AGENT_KIT_DOCKER_TESTS=1`, needs docker and `alpine`) that tries to read the host
+home and the `gh` token.
+
 ## Extending
 
 - Another tracker: subclass `Tracker` in `agentkit/tracker.py` (issue operations; PR operations stay on its
   `forge`, a `GitHubForge`) and add it to `make()`.
-- Another place to run `claude` (a container, a remote runner): subclass `Runner` in `agentkit/llm.py`
-  (`run(cmd, stdin, cwd, env, timeout, stream)` returns a `Result`) and add it to `RUNNERS`.
+- Another place to run `claude` (a remote runner): subclass `Runner` in `agentkit/llm.py`
+  (`run(cmd, stdin, cwd, env, timeout, stream)` returns a `Result`) and add a `factory(cfg)` to `RUNNERS`
+  (`ContainerRunner` is an example).
 - Another language's symbols/imports: add regexes to `SYM` / `imports()` in `agentkit/kb.py`.
 - A project step without forking: `loop.stages.add` (a command or a lean prompt after a named stage).
 - Prompts: `agentkit/prompts/*.md` (`$placeholders`), shipped as package data.
