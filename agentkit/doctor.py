@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from . import agentenv, allowlist, backlog, checks, hooks, inbox, kb, kbhome, notes, perspectives, protect, report, retro, riskscan, scope, spend, stages, summary, tdd, tracker, trust
+from . import agentenv, allowlist, backlog, checks, container, hooks, inbox, kb, kbhome, notes, perspectives, protect, report, retro, riskscan, scope, spend, stages, summary, tdd, tracker, trust
 from .config import DEFAULTS, RETRO_LOG, config_path, runs_dir, unknown_keys
 from .util import plural, read_json, read_jsonl, sh
 
@@ -348,6 +348,44 @@ def check_secrets(ctx):
     return [info("secrets", note)]
 
 
+def check_container(ctx):
+    """runner.type container: the runtime runs, the image is there (or is built / pulled on the first run) and has
+    claude, python3 and git, and a Claude key or token is set (the host keychain is not reachable). Nothing in
+    local mode unless runner.container has a bad value."""
+    cfg, name = ctx.cfg, "container"
+    bad = container.problems(cfg)
+    if bad:
+        return [result(name, False, "; ".join(bad))]
+    if not container.enabled(cfg):
+        return []
+    rt = container.settings(cfg)["runtime"]
+    try:
+        up = ctx.run([rt, "info", "--format", "{{.ServerVersion}}"], check=False)
+    except (FileNotFoundError, OSError):
+        return [result(name, False, f"`{rt}` is not installed: install it or set runner.container.runtime")]
+    if up.returncode != 0:
+        return [result(name, False, f"`{rt} info` failed: start the {rt} daemon (Docker Desktop, podman machine)")]
+    env = os.environ if ctx.environ is None else ctx.environ
+    if not any(env.get(k) for k in container.AUTH):
+        return [result(name, False, f"no Claude key in the environment: the container cannot use the host login; "
+                                    f"export {container.AUTH[0]} (`claude setup-token`) or {container.AUTH[1]}")]
+    try:
+        src = container.image_source(cfg, cfg["_root"])
+    except ValueError as e:
+        return [result(name, False, str(e))]
+    img = src["image"]
+    if ctx.run([rt, "image", "inspect", img], check=False).returncode != 0:
+        how = f"built from {src['dockerfile']}" if "dockerfile" in src else "pulled"
+        return [warning(name, f"image {img} is not there yet: it is {how} on the first run (its tools not checked)")]
+    r = ctx.run(container.probe_argv(cfg, img), check=False)
+    missing = (r.stdout or "").split()
+    if r.returncode != 0 or missing:
+        return [result(name, False, f"image {img} lacks {', '.join(missing) or 'a working sh'}: the image must "
+                                    f"have {', '.join(container.NEEDS)} on PATH")]
+    net = container.settings(cfg)["network"]
+    return [info(name, f"{rt}, image {img}; gates network {net}; only the worktree is writable")]
+
+
 def check_trust(ctx):
     """Who may hand the loop a ticket (trust.py): a warning when anyone may, or when nobody may."""
     note, bad = trust.line(ctx.cfg), trust.problem(ctx.cfg)
@@ -539,7 +577,7 @@ def check_needs_you(ctx):
                                  + "; `agent-kit status` has the links")]
 
 
-CHECKS = [check_tools, check_python, check_gh_auth, check_claude_auth, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
+CHECKS = [check_tools, check_python, check_gh_auth, check_claude_auth, check_container, check_config, check_labels, check_backlog, check_base_branch, check_branch_protection,
           check_gates, check_tdd, check_loop_modes, check_stages, check_allow_bash, check_review_patterns, check_review_perspectives, check_secrets, check_trust, check_protected,
           check_spend, check_triage, check_retries, check_needs_you, check_review_evidence, check_review_verify, check_checks, check_injection,
           check_knowledge_base, check_kb_index, check_inbox, check_notes, check_hooks, check_hook_errors, check_guard, check_repeats, check_retro]

@@ -26,6 +26,10 @@ so later resets need no flag. Pass `--dir` again to move it. Worktrees go to
 `<dir>/.agent-wt/agent-kit-sandbox/`; a reset deletes only that subfolder, never the worktrees
 of other projects in the same folder.
 
+Container mode: `docker build -t agent-kit-sandbox:dev sandbox/container`, then set `"runner": {"type":
+"container", "container": {"image": "agent-kit-sandbox:dev"}}` in the clone's `.agent/config.json` (a reset undoes
+it) and export `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`); `agent-kit doctor` says what is missing.
+
 ## Benchmark
 
 ```sh

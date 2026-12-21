@@ -139,7 +139,7 @@ class Runner(unittest.TestCase):
 
     def test_runner_type_local_is_the_default(self):
         from agentkit import config
-        self.assertEqual(config.DEFAULTS["runner"], {"type": "local"})
+        self.assertEqual(config.DEFAULTS["runner"]["type"], "local")
         self.assertIsInstance(llm.runner_for(config.DEFAULTS), llm.LocalRunner)
 
     def test_an_unknown_runner_type_is_a_config_error(self):
@@ -150,6 +150,6 @@ class Runner(unittest.TestCase):
     def test_bound_passes_the_configured_runner(self):
         from agentkit import config
         fake = FakeRunner([json.dumps(RESULT)])
-        with mock.patch.dict(llm.RUNNERS, {"fake": lambda: fake}), tempfile.TemporaryDirectory() as d:
+        with mock.patch.dict(llm.RUNNERS, {"fake": lambda cfg: fake}), tempfile.TemporaryDirectory() as d:
             llm.bound({"runner": {"type": "fake"}})("p", cwd=d, step="x", schema={"type": "object"}, env={})
         self.assertEqual(len(fake.calls), 1)

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from . import container
 from .agentenv import agent_env
 from .config import ConfigError
 from .util import append_jsonl, log, read_jsonl
@@ -81,7 +82,26 @@ class LocalRunner(Runner):
         return Result(proc.returncode, "".join(out), "", fired.is_set())
 
 
-RUNNERS = {"local": LocalRunner}  # runner.type -> a no-argument factory
+class ContainerRunner(Runner):
+    """claude in a docker/podman container (agentkit/container.py: mounts, forwarded names). A call with
+    `--tools ""` runs here (it can touch nothing, and the host keychain login works); so does any call made from
+    inside a container. A timeout kills the container too."""
+
+    def __init__(self, cfg, local=None, run=subprocess.run):
+        self.cfg, self.local, self._run = cfg, local or LocalRunner(), run
+
+    def run(self, cmd, stdin, cwd, env, timeout, stream=None):
+        if container.no_tools(cmd) or not container.wraps(self.cfg):
+            return self.local.run(cmd, stdin, cwd, env, timeout, stream)
+        name = container.new_name()
+        argv = container.run_argv(self.cfg, container.ready(self.cfg, run=self._run), cwd, env or {}, cmd, name=name, interactive=True)
+        r = self.local.run(argv, stdin, cwd, env, timeout, stream)
+        if r.timed_out:
+            container.kill(self.cfg, name, run=self._run)
+        return r
+
+
+RUNNERS = {"local": lambda cfg: LocalRunner(), "container": ContainerRunner}  # runner.type -> factory(cfg)
 
 
 def runner_for(cfg):
@@ -89,7 +109,7 @@ def runner_for(cfg):
     kind = cfg["runner"]["type"]
     if kind not in RUNNERS:
         raise ConfigError(f"runner.type {kind!r} is not one of: {', '.join(sorted(RUNNERS))}")
-    return RUNNERS[kind]()
+    return RUNNERS[kind](cfg)
 
 
 def bound(cfg):

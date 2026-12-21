@@ -1,5 +1,6 @@
 """Per-project config: kit defaults deep-merged with <repo>/.agent/config.json."""
 import copy
+import os
 from pathlib import Path
 
 from .util import main_root, read_json
@@ -17,7 +18,13 @@ DEFAULTS = {
         # and its body was not edited by an untrusted user after labelling; false: any ready issue (pre-#43)
         "trusted_authors_only": True,
     },
-    "runner": {"type": "local"},  # where claude sessions run: local (a subprocess here)
+    # where claude sessions run: local (a subprocess here) | container (docker/podman, agentkit/container.py;
+    # gates, autofix, setup and checks run there too)
+    "runner": {"type": "local",
+               "container": {"runtime": "docker",  # docker | podman
+                             "image": "",  # empty: the devcontainer's image, else its build.dockerfile built once
+                             "devcontainer": ".devcontainer/devcontainer.json",
+                             "network": "default"}},  # none: gates, autofix, setup and checks get no network
     "branch": {"base": "main", "remote": "origin", "name": "{key}-{slug}"},
     "workspace": {
         "mode": "worktree",  # worktree | branch
@@ -210,8 +217,10 @@ def runs_dir(cfg):
     return Path(cfg["_root"]) / ".agent" / "runs"
 
 
-def hook_state_path(cfg):
+def hook_state_path(cfg, environ=None):
     """Per Claude session: Stop-hook block counters (key = session id) and repeat-hook failure hashes (`repeat:<session id>`); local, gitignored."""
+    if (os.environ if environ is None else environ).get("AGENT_KIT_CONTAINER"):  # .agent is read-only in the container; only runs/ is writable
+        return runs_dir(cfg) / "hook-state.json"
     return Path(cfg["_root"]) / ".agent" / "hook-state.json"
 
 

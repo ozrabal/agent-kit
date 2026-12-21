@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from string import Template
 
-from . import agentenv, allowlist, checks, claims, converge, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
+from . import agentenv, allowlist, checks, claims, container, converge, followup, gates, hooks, inbox, kb, kbhome, llm, parallel, perspectives, plan, protect, questions, refine, report, riskscan, scope, spend, stages, stale, summary, tdd, trust, untrusted
 from .config import CONVERGE_LOG, FIXING_REVIEW, FOLLOWING, IMPLEMENTING, KB_LOG, RETRIES_LOG, RETRY_SECONDS, RUNS_LOG, fmt, runs_dir
 from .tracker import make, pr_number
 from .util import PROMPTS_DIR, append_jsonl, clip, compact, log, one_line, out, plural, read_json, read_jsonl, sh, slug, write_atomic, write_json
@@ -717,7 +717,8 @@ class Loop:
 
     def _run_check(self, cmd, ws):
         """(exit code or None on timeout, seconds) of a Check command (checks.run: no shell, gate env, loop.check_timeout)."""
-        r = checks.run(cmd, ws, agentenv.gate_env(self.cfg, self.environ), self.cfg["loop"]["check_timeout"])
+        r = checks.run(cmd, ws, agentenv.gate_env(self.cfg, self.environ), self.cfg["loop"]["check_timeout"],
+                       cfg=self.cfg)
         return r["code"], r["secs"]
 
     def _told_once(self, n, msg):
@@ -960,7 +961,8 @@ class Loop:
                     sh(["git", "worktree", "add", *args], cwd=self.root)
                 for cmd in w["setup"]:
                     log(f"setup: {cmd}")
-                    sh(fmt(cmd, self.cfg), cwd=ws, env=agentenv.gate_env(self.cfg, self.environ), timeout=1800)
+                    container.sh_for(self.cfg, self.environ)(fmt(cmd, self.cfg), cwd=ws,
+                                                             env=agentenv.gate_env(self.cfg, self.environ), timeout=1800)
         else:
             ws = self.root
             if out(["git", "status", "--porcelain", *self._not_generated()], cwd=ws):
@@ -1367,7 +1369,7 @@ class Loop:
         lean call on the diff, models.review_light, budget_usd.verify). Fails: BLOCKED, the PR goes out as needs a human."""
         c, run, ws, name = self.cfg, x["run"], x["ws"], entry["name"]
         if entry.get("run"):
-            r = checks.run(entry["run"], ws, agentenv.gate_env(c, self.environ), c["loop"]["check_timeout"])
+            r = checks.run(entry["run"], ws, agentenv.gate_env(c, self.environ), c["loop"]["check_timeout"], cfg=c)
             log(f"stage {name}: `{entry['run']}` exit {r['code']} after {r['secs']}s")
             if r["code"] == 0:
                 return stages.Result(stages.DONE)

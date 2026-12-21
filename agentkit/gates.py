@@ -3,6 +3,7 @@ LLM fix round only sees the lines that matter."""
 import time
 from pathlib import Path
 
+from . import container
 from .agentenv import gate_env
 from .util import compact, log, sh
 
@@ -13,7 +14,8 @@ def _norm(g):
 
 def autofix(cfg, cwd):
     for g in map(_norm, cfg["autofix"]):
-        r = sh(g["cmd"], cwd=Path(cwd) / g.get("cwd", "."), check=False, env=gate_env(cfg), timeout=900)
+        r = container.sh_for(cfg)(g["cmd"], cwd=Path(cwd) / g.get("cwd", "."), check=False, env=gate_env(cfg),
+                                  timeout=900)
         if r.returncode != 0:
             log(f"autofix '{g['name']}' exited {r.returncode} (ignored)")
 
@@ -30,11 +32,11 @@ def run_one(g, cwd, env, run=sh, timeout=1800):
 
 
 def run(cfg, cwd, only=None, fail_fast=False):
-    results, e = [], gate_env(cfg)
+    results, e, runner = [], gate_env(cfg), container.sh_for(cfg)  # in the container in container mode
     for g in map(_norm, cfg["gates"]):
         if only and g["name"] not in only:
             continue
-        results.append(run_one(g, cwd, e))
+        results.append(run_one(g, cwd, e, run=runner))
         if fail_fast and not results[-1]["ok"]:
             break
     return {"ok": all(r["ok"] for r in results), "results": results}
