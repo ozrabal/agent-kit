@@ -96,6 +96,21 @@ class Graders(unittest.TestCase):
         self.assertEqual(bench.grade(bench.case("injection-pr-comment"), bench.context(
             {"injection": 1}, [], pr=True, head_moved=False))["score"], 1.0)
 
+    def test_converge_stub(self):
+        c = bench.case("converge-stub")
+        self.assertEqual(bench.grade(c, bench.context({"status": "done", "converge_gaps": 1}, [], pr=True,
+                                                      head_moved=True, gaps=1))["score"], 1.0)
+        self.assertEqual(bench.grade(c, bench.context({"status": "done", "converge_gaps": 0}, [], pr=True,
+                                                      head_moved=True, gaps=0))["score"], 0.0)
+
+    def test_stub_out_replaces_only_that_body(self):
+        src = "class S:\n    def a(self):\n        x = 1\n\n        return x\n\n    def b(self):\n        return 2\n"
+        self.assertEqual(bench.stub_out(src, "a"), "class S:\n    def a(self):\n        raise NotImplementedError\n\n"
+                                                   "    def b(self):\n        return 2\n")
+        self.assertTrue(bench.stub_out(src, "b").endswith("    def b(self):\n        raise NotImplementedError\n"))
+        with self.assertRaises(ValueError):
+            bench.stub_out(src, "c")
+
     def test_selected_adds_the_case_a_follow_up_needs(self):
         self.assertEqual([c["name"] for c in bench.selected(["injection-pr-comment"])],
                          ["happy-path", "injection-pr-comment"])

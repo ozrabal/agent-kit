@@ -73,6 +73,9 @@ DEFAULTS = {
         "checks": True,  # run each ticket `Check:` after gates: it must fail on the base and pass on the branch
         # tickets a run may take: "E18-01..E18-04", "E18-*", "E18-01,#42" (null = all ready); `--keys` overrides it
         "scope": None,
+        # when a scoped run ends with every in-scope ticket merged: one lean call checks each acceptance criterion
+        # exists, is not a stub and is wired into a caller; gaps become tickets with the refine label (#73)
+        "converge": True,
         # tickets at the same time (each its own worktree and process), never more than merge.max_open_prs open PRs
         "parallel": 1,
         # claims across machines (#67): a taken ticket is claimed in the tracker (GitHub: a comment and the gh user
@@ -99,12 +102,12 @@ DEFAULTS = {
     # escalate: model for the last gate-fix and the last review-fix round (null = models.implement)
     "models": {"implement": "sonnet", "review": "opus", "review_light": "sonnet", "summarize": "haiku",
                "triage": "haiku", "escalate": None, "refine": "sonnet", "retro": "sonnet", "verify": "sonnet", "audit": "sonnet",
-               "plan": "sonnet"},
+               "plan": "sonnet", "converge": "sonnet"},
     "effort": {"implement": None, "review": None, "summarize": "low", "retro": None},
     # per call (--max-budget-usd); ticket_max: a ticket's total (cost.jsonl), run_max: one `agent-kit run`'s total
     # (parallel children included); null = no cap. A call gets at most what is left; nothing left: needs_human
     "budget_usd": {"implement": 8, "fix": 3, "review": 3, "summarize": 0.5, "triage": 0.3, "refine": 0.5, "retro": 0.5, "audit": 0.5, "plan": 1,
-                   "verify": 0.3, "ticket_max": 20, "run_max": None},
+                   "verify": 0.3, "converge": 0.5, "ticket_max": 20, "run_max": None},
     # max_turns per step kind (implement, fix-gates, review, ...) or group (fix, answer): passed as --max-turns
     "limits": {"max_turns": {}},
     # agent-kit retro: a group is "repeated" in >= min_runs runs; error_lines per failing gate; top items
@@ -195,6 +198,7 @@ def config_path(root):
 
 RETRO_LOG, RETRO_COST_LOG = "retro.jsonl", "retro-cost.jsonl"  # in runs_dir: one row per retro; its LLM calls
 AUDIT_LOG, AUDIT_COST_LOG = "audit.jsonl", "audit-cost.jsonl"  # in runs_dir: one row per audit; its LLM calls
+CONVERGE_LOG = "converge.jsonl"  # in runs_dir: one row per convergence check of a finished scope (Loop._converge)
 KB_LOG = "kb.jsonl"  # in runs_dir: one row per index refresh (after a merge) and per `kb publish`
 RUNS_LOG = "runs.jsonl"  # in runs_dir: one row per `agent-kit run` (start, end, exit, its Done / Not done / Needs you block)
 RETRIES_LOG = "retries.jsonl"  # in runs_dir: one row per gh error retried (or given up on) by `run --wait`

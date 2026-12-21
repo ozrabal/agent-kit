@@ -405,6 +405,24 @@ command with the reason (`doctor` checks `loop.scope` too). Filtering is script 
   (also `--dry-run`) and `next` log `scope: ...`. A ticket started by a scoped run records it in
   `state.json` (`scope`), shown by `agent-kit log <n>` (`## scope`).
 
+### Convergence check (`loop.converge`)
+
+Per-ticket reviews cannot see that an epic is still unfinished: a criterion stubbed, a new function never
+called. When a scoped run stops with every in-scope ticket done (`loop.converge`, default `true`), one lean
+read-only call (`models.converge`, default `sonnet`; `budget_usd.converge` 0.5;
+`agentkit/prompts/converge-system.md`; tools Read, Grep, Glob in the index home at `<remote>/<base>`, else the
+main checkout) gets the checkbox acceptance criteria of the merged in-scope tickets, numbered `#<n>.<k>`, and
+each merged PR's diff (`gh pr diff`, 12000 chars each, 40000 in all). It checks every criterion at three levels:
+it exists, it is not a stub, it is wired into a caller.
+
+- A criterion short on a level becomes a ticket with the refine label: `Gap in #<n>: <criterion> (<level>)`,
+  `Relates to #<n>`, the evidence and `Where:`. An open ticket with a near-duplicate title is not made again.
+- It runs once per scope and set of merged tickets (`.agent/runs/converge.jsonl`); a later merge in the same
+  scope checks again. A failed call is logged and retried by the next scoped run; it never fails the run.
+- Unscoped runs, `--ticket`, `--dry-run` and a scope with a PR still open never run it.
+- The call is charged to the last merged ticket (step `converge` in its `cost.jsonl`, `state.json` `converge`);
+  `agent-kit report` shows it as `cv_usd` and `cv_gaps`.
+
 ## Stale tickets (`loop.triage`)
 
 Before an implement session (default budget $8) the loop checks, with scripts only, that the ticket is not
@@ -865,6 +883,9 @@ duplicates, failed creates, not covered, unread files per perspective); its call
   misunderstood large ticket. S/M tickets: no change.
 - `loop.parallel` adds no LLM calls; it runs the same calls for several tickets at the same time.
 - `--keys` / `loop.scope` adds no LLM calls; it only filters which tickets run.
+- `loop.converge`: one lean read-only call per finished scoped run (criteria and clipped diffs in the user
+  message, instructions in the system prompt), capped by `budget_usd.converge` (0.5). It catches incomplete
+  epics that per-ticket reviews cannot see; `false` turns it off.
 - Spend caps (`budget_usd.ticket_max`, `run_max`), `loop.max_fix_rounds_ticket` and `limits.max_turns` add
   no calls; they lower worst-case spend (see "Spend caps and turn limits").
 - Retro: `--no-llm` and runs where nothing repeats cost nothing. Otherwise one lean call with no tools:
@@ -883,7 +904,7 @@ duplicates, failed creates, not covered, unread files per perspective); its call
 
 Kit defaults live in `agentkit/config.py`; the project file overrides any key. Most useful:
 `gates`, `autofix`, `workspace.setup`, `workspace.env`, `workspace.pass_env`, `secrets.strip`, `tracker.type`, `tracker.file`, `tracker.labels`, `tracker.trusted_authors_only`, `merge.*` (`policy`, `method`, `require_checks`, `allow_unprotected`, `max_open_prs`, `poll_seconds`),
-`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.plan_first`, `loop.size`, `loop.scope`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
+`models`, `budget_usd` (incl. `ticket_max`, `run_max`), `limits.max_turns`, `loop.*` (incl. `loop.refine`, `loop.triage`, `loop.check_timeout`, `loop.checks`, `loop.stages`, `loop.parallel`, `loop.questions`, `loop.plan_first`, `loop.size`, `loop.scope`, `loop.converge`, `loop.claim_hours`, `loop.claim_host`), `refine.*`, `retro.*`, `pr.sections`, `implement.allow_bash`, `implement.allow_unsafe_bash`, `kb.exclude`, `kb.inbox`, `kb.inbox_days`, `kb.publish_branch`, `kb.publish_every`, `file_gates`,
 `hooks.*`, `runner.type`.
 
 `runner.type` (default `local`) says where `claude` sessions run; `local` is a subprocess on this

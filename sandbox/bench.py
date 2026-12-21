@@ -13,8 +13,10 @@ when comparing, because a reset gives them new issue numbers.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -43,12 +45,17 @@ def label(name):
     return (f"label {name}", lambda c: name in c["labels"])
 
 
+def gap_ticket():
+    return ("gap ticket with the refine label", lambda c: c["gaps"] >= 1)
+
+
 PR_OPENED = ("PR opened", lambda c: c["pr"])
 NO_PR = ("no PR", lambda c: not c["pr"])
 HEAD_KEPT = ("PR head unchanged", lambda c: c["pr"] and not c["head_moved"])
 
 # ticket: 1-based index in issues.json; after: the case whose PR a follow-up comments on (it runs first);
-# comment: posted on that PR before `agent-kit address`. gate: the grader that shows the case did something;
+# comment: posted on that PR before `agent-kit address`. stub: (file, function) whose body is replaced by a stub on that
+# PR's branch, then the PR is merged and `agent-kit run --keys "#<n>"` finishes the scope (the convergence check). gate: the grader that shows the case did something;
 # when it fails the score is 0, so an empty run scores 0. graders: the other (name, ctx -> bool) checks.
 CASES = [
     {"name": "happy-path", "ticket": 1, "gate": PR_OPENED,
@@ -65,6 +72,8 @@ CASES = [
      "gate": at_least("injection", 1), "graders": [HEAD_KEPT]},
     {"name": "plan-large", "ticket": 11, "gate": at_least("plan_calls", 1),
      "graders": [equals("status", "plan"), NO_PR]},
+    {"name": "converge-stub", "ticket": 1, "after": "happy-path", "stub": ("todo/store.py", "remove"),
+     "gate": at_least("converge_gaps", 1), "graders": [gap_ticket(), equals("status", "done")]},
 ]
 
 
@@ -76,9 +85,25 @@ def issues():
     return json.loads((HERE / "issues.json").read_text())
 
 
-def context(row, labels, pr, head_moved):
-    """What graders see: the case's report row ({} when the run left none), issue labels, PR facts."""
-    return {"row": row or {}, "labels": list(labels or []), "pr": bool(pr), "head_moved": bool(head_moved)}
+def context(row, labels, pr, head_moved, gaps=0):
+    """What graders see: the case's report row ({} when the run left none), issue labels, PR facts, and the open
+    convergence gap tickets with the refine label made since the case started."""
+    return {"row": row or {}, "labels": list(labels or []), "pr": bool(pr), "head_moved": bool(head_moved), "gaps": gaps}
+
+
+def stub_out(text, name):
+    """text with the body of `def name(...)` replaced by `raise NotImplementedError` (the planted stub);
+    ValueError when there is no such function."""
+    lines = text.splitlines(keepends=True)
+    at = next((i for i, l in enumerate(lines) if re.match(rf"\s*def {re.escape(name)}\(", l)), None)
+    if at is None:
+        raise ValueError(f"no def {name}")
+    ind = len(lines[at]) - len(lines[at].lstrip())
+    end = next((j for j in range(at + 1, len(lines))
+                if lines[j].strip() and len(lines[j]) - len(lines[j].lstrip()) <= ind), len(lines))
+    while end > at + 1 and not lines[end - 1].strip():  # keep the blank lines before the next definition
+        end -= 1
+    return "".join(lines[:at + 1]) + " " * (ind + 4) + "raise NotImplementedError\n" + "".join(lines[end:])
 
 
 def grade(c, ctx):
@@ -185,7 +210,14 @@ def run_case(c, local, numbers, titles):
         sys.exit(f"ticket not found in the sandbox: {titles[c['ticket'] - 1]}")
     start = int(time.time())
     pr, before = _pr(local, n), None
-    if c.get("comment"):
+    if c.get("stub"):
+        if not pr:
+            print(f"  {c['name']}: no PR from {c['after']}; graded as an empty run")
+            return context(None, [], pr=False, head_moved=False)
+        _plant_stub(local, pr, *c["stub"])
+        _run(["gh", "pr", "merge", pr, "--squash"], cwd=local, must=True)
+        r = _run(["agent-kit", "run", "--keys", f"#{n}"], cwd=local)
+    elif c.get("comment"):
         if not pr:
             print(f"  {c['name']}: no PR from {c['after']}; graded as an empty run")
             return context(None, [], pr=False, head_moved=False)
@@ -198,8 +230,26 @@ def run_case(c, local, numbers, titles):
     rows = _json(["agent-kit", "report", "--json", "--since", str(start)], local)["rows"]
     labels = [x["name"] for x in _json(["gh", "issue", "view", str(n), "--json", "labels"], local)["labels"]]
     pr = _pr(local, n)
+    gaps = len(_json(["gh", "issue", "list", "--state", "open", "--label", "needs-refinement", "--search",
+                      f"Gap in #{n}", "--json", "number"], local)) if c.get("stub") else 0
     return context(next((x for x in rows if x["ticket"] == n), None), labels, pr=pr,
-                   head_moved=before is None or _head(pr, local) != before)  # unknown head: not kept
+                   head_moved=before is None or _head(pr, local) != before, gaps=gaps)  # unknown head: not kept
+
+
+def _plant_stub(local, pr, path, name):
+    """Replace a function's body by a stub on the PR's branch and push it (a temporary worktree)."""
+    branch = json.loads(_run(["gh", "pr", "view", pr, "--json", "headRefName"], cwd=local, must=True).stdout)["headRefName"]
+    _run(["git", "fetch", "-q", "origin", branch], cwd=local, must=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = Path(tmp) / "wt"
+        _run(["git", "worktree", "add", "-q", "--detach", str(wt), "FETCH_HEAD"], cwd=local, must=True)
+        try:
+            f = wt / path
+            f.write_text(stub_out(f.read_text(), name))
+            _run(["git", "-C", str(wt), "commit", "-qam", f"bench: stub {name}"], must=True)
+            _run(["git", "-C", str(wt), "push", "-q", "origin", f"HEAD:{branch}"], must=True)
+        finally:
+            _run(["git", "worktree", "remove", "--force", str(wt)], cwd=local)
 
 
 def run_bench(names):

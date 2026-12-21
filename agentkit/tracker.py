@@ -152,6 +152,10 @@ class GitHubForge:
         """The PR's current body (as edited on GitHub)."""
         return json.loads(self._gh("pr", "view", str(pr_number(ref)), "--json", "body").stdout).get("body") or ""
 
+    def pr_diff(self, ref):
+        """The PR's diff (as merged, for the convergence check)."""
+        return self._gh("pr", "diff", str(pr_number(ref))).stdout
+
     def edit_pr_body(self, ref, body_file):
         self._gh("pr", "edit", str(ref), "--body-file", str(body_file))
 
