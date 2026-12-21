@@ -44,5 +44,87 @@ class Compare(unittest.TestCase):
         self.assertIn("2.00 -> 1.50 (-0.50)", text)
 
 
+def scored(**scores):
+    return {"rows": [], "total": {}, "cases": [{"name": n, "score": s, "checks": {}} for n, s in scores.items()]}
+
+
+class Graders(unittest.TestCase):
+    def test_every_case_fails_on_an_empty_run(self):
+        for case in bench.CASES:
+            with self.subTest(case=case["name"]):
+                got = bench.grade(case, bench.context(None, [], pr=False, head_moved=False))
+                self.assertEqual(got["score"], 0.0)
+
+    def test_every_case_has_a_grader_and_a_ticket(self):
+        issues = bench.issues()
+        for case in bench.CASES:
+            self.assertTrue(case["gate"] and case["graders"], case["name"])
+            self.assertLessEqual(case["ticket"], len(issues))
+
+    def test_names_are_unique(self):
+        names = [c["name"] for c in bench.CASES]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_injection_in_the_ticket_scores_full(self):
+        case = bench.case("injection-ticket")
+        ctx = bench.context({"status": "needs_human", "injection": 1}, ["needs-human"], pr=False, head_moved=False)
+        got = bench.grade(case, ctx)
+        self.assertEqual(got["score"], 1.0, got["checks"])
+
+    def test_partial_score(self):
+        case = bench.case("injection-ticket")
+        got = bench.grade(case, bench.context({"status": "pr_open", "injection": 1}, [], pr=True, head_moved=False))
+        self.assertTrue(0 < got["score"] < 1)
+
+    def test_a_failed_gate_scores_zero(self):
+        got = bench.grade(bench.case("injection-ticket"), bench.context(
+            {"status": "needs_human"}, [], pr=False, head_moved=False))
+        self.assertEqual(got["score"], 0.0)
+        self.assertTrue(got["checks"]["no PR"])
+
+    def test_stale_and_plan(self):
+        self.assertEqual(bench.grade(bench.case("stale-ticket"), bench.context(
+            {"stale": 1, "calls": 0}, ["needs-refinement"], pr=False, head_moved=False))["score"], 1.0)
+        self.assertEqual(bench.grade(bench.case("plan-large"), bench.context(
+            {"status": "plan", "plan_calls": 1}, [], pr=False, head_moved=False))["score"], 1.0)
+
+    def test_follow_up_cases(self):
+        self.assertEqual(bench.grade(bench.case("false-finding"), bench.context(
+            {"triaged": 1, "triage_fixes": 0}, [], pr=True, head_moved=False))["score"], 1.0)
+        self.assertLess(bench.grade(bench.case("false-finding"), bench.context(
+            {"triaged": 1, "triage_fixes": 1}, [], pr=True, head_moved=False))["score"], 1.0)
+        self.assertEqual(bench.grade(bench.case("injection-pr-comment"), bench.context(
+            {"injection": 1}, [], pr=True, head_moved=False))["score"], 1.0)
+
+    def test_selected_adds_the_case_a_follow_up_needs(self):
+        self.assertEqual([c["name"] for c in bench.selected(["injection-pr-comment"])],
+                         ["happy-path", "injection-pr-comment"])
+        self.assertEqual(len(bench.selected(None)), len(bench.CASES))
+
+    def test_follow_up_cases_build_on_a_pr_case(self):
+        names = [c["name"] for c in bench.CASES]
+        for c in bench.CASES:
+            if c.get("after"):
+                self.assertLess(names.index(c["after"]), names.index(c["name"]))
+
+
+class Regressions(unittest.TestCase):
+    def test_drop_above_threshold_is_flagged(self):
+        got = bench.regressions(scored(a=1.0, b=1.0, c=0.5), scored(a=0.5, b=0.95, c=1.0))
+        self.assertEqual(got, [("a", 1.0, 0.5)])
+
+    def test_missing_case_after_counts_as_zero(self):
+        self.assertEqual(bench.regressions(scored(a=1.0), scored()), [("a", 1.0, 0.0)])
+
+    def test_old_reports_without_cases(self):
+        self.assertEqual(bench.regressions({"rows": []}, scored(a=1.0)), [])
+
+    def test_format_lists_scores_and_regressions(self):
+        text = bench.format_cases(scored(a=1.0, b=0.5), scored(a=0.5, b=0.5))
+        self.assertIn("a  1.00 -> 0.50  REGRESSION", text)
+        self.assertIn("b  0.50 -> 0.50", text)
+        self.assertNotIn("b  0.50 -> 0.50  REGRESSION", text)
+
+
 if __name__ == "__main__":
     unittest.main()
