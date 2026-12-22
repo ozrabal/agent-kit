@@ -92,6 +92,18 @@ Two approaches exist: wrapping the terminal of each harness (simple, everything 
 no structured events to build a UI or a policy on), and structured protocols (what this design uses).
 "Take over in the harness" gives the first approach where it is wanted.
 
+## Remote operation (2026-12-22)
+
+Not researched in primary sources yet; these are the starting points.
+
+| Fact | Status |
+|---|---|
+| `claude setup-token` creates a long-lived subscription token for machines without an interactive login. | Known from use; lifetime and limits unverified (S10) |
+| How Codex logs in with a ChatGPT subscription on a machine without a browser. | Unverified (S10) |
+| Whether each provider's subscription terms allow unattended use from a server. | Unverified (S11) |
+| The Python standard library has HTTP serving, server-sent events (plain HTTP) and TLS (`ssl`), but no WebSocket implementation. | Verified (stdlib) |
+| The kit already supports part of remote control: questions and plan approvals are answered as issue comments from any device, `run --wait` polls for them, and `claims.py` keeps one ticket on one machine. | Verified in the codebase |
+
 ## Findings from the codebase (2026-12-21)
 
 - `llm.claude()` is the only LLM caller; `LocalRunner` writes the prompt and closes stdin, so a running

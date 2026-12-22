@@ -164,13 +164,48 @@ so the coordinator keeps one inbox of everything that needs the owner.
 - **Human channel**: an interface with two implementations, live (UI) and tracker (issue comments, as
   today). A pause is answered by whichever responds first.
 - **`agent-kit ui`** (A2): board of tickets and runs, the live stream of a step, the inbox, answer
-  forms, the diff, usage, flow list and editor. Localhost only, random token (Q13). All text escaped,
+  forms, the diff, usage, flow list and editor. Bound to localhost, random token; remote use in section 5. All text escaped,
   as in `dashboard.py`.
 - **Intake chat**: a planner session with a context pack from the knowledge base. Its output is draft
   tickets checked by `refine.check`; the owner edits and approves before anything is created.
 - **Flow builder** (D6): a planner session drafts `flow.json` and prompt files; the script validates;
   the owner sees the diff and it is written after a yes (the `init --guided` pattern). The UI adds a
   form per step for harness, model, tools, interaction and prompt.
+
+### 5. Local and remote (D9)
+
+One program, two placements (A13):
+
+```
+ laptop / phone                          server (or the same laptop)
+ +-----------+    SSH tunnel or VPN     +--------------------------------+
+ |  browser  | <----------------------> | agent-kit serve  (localhost)   |
+ |  or CLI   |   events out, answers in |  coordinator, flows, sessions  |
+ +-----------+                          |  harness CLIs, worktrees, gh   |
+                                        +--------------------------------+
+```
+
+- **`agent-kit serve`** is the coordinator as a long-running service: it runs flows, owns the harness
+  processes and keeps the event logs. It keeps working when no client is connected. `agent-kit ui`
+  on a laptop starts the same server and opens the page.
+- **Clients** only read events and send answers, messages and commands (start, park, stop). The API
+  is plain HTTP with a server-sent event stream, so the web page and a CLI client
+  (`agent-kit --server <url> status`) use the same calls.
+- **Reaching it** (A14): the server listens on localhost. From outside, the owner forwards the port
+  over SSH or joins the machine to a private network. The kit ships no public login (R19).
+- **Everything a harness needs lives on the server**: the repository clone and worktrees, `git` and
+  `gh` credentials, the harness CLIs and their subscription logins (S10). Container mode is the
+  recommended default there (A15).
+- **Waiting when the owner is away**: interaction defaults to `park` on a server; a parked question is
+  also posted through the tracker and, later, a notification hook (Q20). The answer can come from the
+  UI or from an issue comment.
+- **Take over remotely**: SSH into the server and open the harness on the parked session; the UI shows
+  the exact command (Q24).
+- **Local and remote together**: two independent installs that share the repository and the tracker;
+  claims keep a ticket on one machine (Q23).
+
+This adds one phase: after the read-only UI works locally, run the same server as a service on a
+remote machine (login of each harness, tunnel, notifications), before any work on remote-only features.
 
 ## Config sketch
 
@@ -197,6 +232,7 @@ so the coordinator keeps one inbox of everything that needs the owner.
 | 3 | Flow engine | Flow files, validation, handoffs; the default flow equals today's loop |
 | 4 | Event log and read-only UI | Board, live stream, usage |
 | 5 | Interaction | Inbox, answers, approvals, chat with a step, interrupt, park, take over |
+| 5b | Remote placement | The same server as a service on a remote machine: headless logins, tunnel, parked questions with notifications |
 | 6 | Generic ACP adapter | Interactive Codex; any ACP agent by config |
 | 7 | Intake chat and flow builder | Tasks, epics and flows created in conversation |
 

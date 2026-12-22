@@ -4,7 +4,7 @@ Design notes for turning agent-kit from a scripted ticket loop into an interacti
 several coding-agent harnesses, with configurable flows. **Nothing here is implemented yet.** These
 pages record what was analysed and agreed, and they are updated as new findings arrive.
 
-Status: analysis. Started 2026-12-21. Last updated 2026-12-21.
+Status: analysis. Started 2026-12-21. Last updated 2026-12-22.
 
 | Page | Holds |
 |---|---|

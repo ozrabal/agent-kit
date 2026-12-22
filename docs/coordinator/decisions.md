@@ -15,13 +15,14 @@
 | D6 | 2026-12-21 | **Flows are created interactively** (a chat or form that produces the flow and its prompts), not only by hand-editing files. |
 | D7 | 2026-12-21 | **Running flows are interactive.** Any agent may ask a question at any time. The owner can answer, or hold a conversation with the running step, either in the kit's UI or inside the harness currently in use. |
 | D8 | 2026-12-21 | **These documents** are the living record of the design and are updated with each finding. |
+| D9 | 2026-12-22 | **Local and remote.** Besides running on the owner's machine, agent-kit must run on a remote server and be controlled from elsewhere. |
 
 ## Assumed (to confirm)
 
 | Id | Assumption | Why | Question |
 |---|---|---|---|
 | A1 | Refactor, not rewrite: the current modules stay; `llm.py` and `stages.py` are generalised. | The seams exist already (one LLM caller, a stage list with checkpoints). | Q2 |
-| A2 | The UI is a local web page served by `agent-kit ui` (stdlib `http.server`, server-sent events, plain JavaScript without a build step). | stdlib `curses` handles text input, scrolling and diffs poorly; a TUI library breaks the stdlib-only rule. | Q1 |
+| A2 | The UI is a web page (2026-12-22: also the remote client, see D9, A13) served by `agent-kit ui` (stdlib `http.server`, server-sent events, plain JavaScript without a build step). | stdlib `curses` handles text input, scrolling and diffs poorly; a TUI library breaks the stdlib-only rule. | Q1 |
 | A3 | Python standard library only stays the rule for the kit itself. | Current project constraint (`CLAUDE.md`, `tests/test_stdlib_only.py`). | Q3 |
 | A4 | Claude is driven through the native `claude` CLI, never through an ACP adapter or another harness. | Keeps the Claude subscription inside Claude Code; no Node dependency. | Q4 |
 | A5 | Codex runs non-interactive stages through `codex exec --json` first; interactivity comes later through ACP. | One interactive protocol to maintain besides Claude's. | Q4, S3 |
@@ -31,4 +32,7 @@
 | A9 | Each step has an interaction setting: `live` (wait for the owner), `park` (save the session, resume on answer), `never` (decide alone, record the assumption). | Unattended runs (`run --wait`) must still work. | Q7 |
 | A10 | A step is finished only when its handoff is valid; a turn that ends without one means "waiting for you". | Handles questions asked as plain text. | S5 |
 | A11 | Parallel steps are read-only at first. | Two editing steps cannot share a worktree. | Q8 |
+| A13 | One program serves both cases: a coordinator server (`agent-kit serve`) that runs flows and holds sessions, and clients (web UI, CLI) that talk to it. Local use is the same server on localhost. | One design instead of two; runs survive a closed browser or a dropped connection. | Q18 |
+| A14 | The server listens on localhost only, also on a remote machine. It is reached through an SSH tunnel or a private network (VPN); the kit does not implement public-internet login itself. | Hand-written authentication on a service that can run commands is the largest single danger (R19). | Q18 |
+| A15 | On a server, container mode (`runner.type container`) is the recommended default. | The machine holds subscription and GitHub credentials and runs unattended. | Q21 |
 | A12 | The tracker (issue comments) stays as a second, slower channel for questions and approvals. | It works today and suits answers given away from the machine. | Q7 |
