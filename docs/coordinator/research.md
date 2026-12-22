@@ -80,6 +80,35 @@ Read on 2026-12-21: its README, one example flow and its resume document.
 | It has no start-of-step callback and no flow composition. | Verified |
 | The detailed reference of its step types. | Not read (the section could not be retrieved) |
 
+## The reference coordinator
+
+Read on 2026-12-22: its architecture, provider, authentication, remote and connection documents, the
+user guides for workflows, permission modes, usage, remote access, providers and sub-agents, and the
+owner's own summary notes. **Verified** here means "this is what that project documents about
+itself". What it says about a harness is **second-hand**.
+
+| Fact | Status |
+|---|---|
+| A server runs on the machine that owns the workspace and holds harness processes, terminals, Git, checkpoints and state; web, desktop and mobile clients control it over authenticated calls and never use their own files or credentials. | Verified |
+| State changes are decided as events without I/O; events, current state, command receipts and pending side effects are committed in one database transaction; a worker runs side effects after the commit, in lanes by kind; acknowledging a command means the intent is saved. Effects tied to a lost harness process are retired on recovery. | Verified |
+| A turn ending and the follow-up work (checkpoint, diff, PR sync) are separate milestones. Checkpoints are hidden Git refs; a revert is refused before touching files when the harness cannot roll back its conversation. | Verified |
+| The engine and clients read declared capabilities, never harness names. Work is routed to a harness *instance*, so two accounts on one harness do not share state; ambient credentials are stripped. | Verified |
+| It does not emulate permission modes by answering approvals itself for harnesses with native modes; unsupported modes fall back to the supervised one. For generic ACP agents it does answer approval requests according to the chosen mode. | Verified |
+| It drives Claude Code through the vendor's agent SDK (questions and approvals through the SDK's permission callback), Codex through `codex app-server` (one process, several conversations), OpenCode through its local HTTP server, and other agents through ACP, negotiating the version 2 preview with fallback to version 1. | Verified |
+| Its generic ACP integration is kept strictly to the specification, without per-agent workarounds. | Verified |
+| Documented adapter pitfalls: settings advertised late, cancelling before the turn is registered, work that outlives a turn, unsettled tool calls on abnormal ends, limit errors not classified, symlinked workspace paths, native ids matched without scope. | Verified |
+| Adapter tests replay recordings from the real harness through the real engine; all adapters share one contract suite. | Verified |
+| Switching harness in a conversation, or continuing where native resume is impossible, transfers a budgeted selection of history (default about 16,000 tokens): the original request, recent turns and key outcomes; not reasoning or tool state. | Verified |
+| Its workflows are durable scripts with checkpointed steps, human questions with kinds and choices, an agent step whose result is submitted through a tool call against a schema (with a quiet period and a timeout), start keys, version pinning for unfinished runs, a concurrency cap and named pools. | Verified |
+| The server issues its own client sessions with scopes that can only be narrowed, one-time pairing links, short-lived tickets for sockets, a scope check on every call, and listings that never return secrets. Operating scopes are stated to equal OS-user execution. | Verified |
+| It pushes with repository hooks off for agents below full access unless a person approved a digest of the hooks. | Verified |
+| Remote routes (local network, private network, SSH with a managed port forward, a hosted connection service with a tunnel) change reachability only; an environment keeps its id across addresses; a server started over SSH is stopped on disconnect only if that client started it; it can run as a background user service. | Verified |
+| Clients: one owner of reconnect attempts with capped backoff; transport health and data freshness shown separately; reconnecting never re-sends commands; cached state is never shown as live. | Verified |
+| Usage: tokens and API-equivalent cost estimates, subscription windows where a harness reports them, custom prices per model. | Verified |
+| Claude Code: separate accounts through `CLAUDE_CONFIG_DIR`; sign-in can be finished on another device with a pasted code; on a subscription the prompt cache lasts about an hour; a mid-turn limit holds the turn until the reset. | Second-hand (S10, S13, S15) |
+| Codex: separate accounts through `CODEX_HOME`; ChatGPT sign-in by device code from another device; limit stops report the window and reset time; Codex can ask a question while it keeps working. | Second-hand (S3, S10, S13) |
+| ACP agents report per-turn token usage only when they implement the standard usage counters; they cannot rewind their own conversation. | Second-hand |
+
 ## Other coordinators (prior art)
 
 | Finding | Status |
@@ -116,3 +145,6 @@ Not researched in primary sources yet; these are the starting points.
 - `questions.py` and `plan.py` already model structured questions with options and a recommended
   answer; only the channel (issue comments) is asynchronous.
 - `doctor` accepts a Claude key in the environment as valid auth today; under D3 that becomes a warning.
+- (2026-12-22) The ship step pushes with plain `git push` (`loop.py`), so repository hooks run. The guard denies `--no-verify` and `core.hooksPath` in agent commands and locks `.git/**`, but only for Claude sessions (it is a Claude Code hook), and hook-manager scripts inside the tree are ordinary files. Whether the protected-files check covers them is not confirmed (S12, R23).
+- (2026-12-22) Stream logs are already saved per call (`stream_log`), which makes them usable as replay fixtures for the Claude adapter (A23).
+- (2026-12-22) `kb.py` is the only module using `sqlite3` today; the store in A16 would be the second.
